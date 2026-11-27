@@ -1,33 +1,32 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { Modal, STATUS, VegDot, useAction, useToast } from '../../components/ui';
-import { inr, upiLink, uid } from '../../lib/format';
-import type { Guest, OrderLine, Restaurant, RestaurantData } from '../../lib/types';
+import { inr, normalizePhone, upiLink } from '../../lib/format';
+import type { Guest, OrderLine, Table } from '../../lib/types';
+import { AUTH_MODE } from '../../services/auth';
 import { db } from '../../services/db';
-import { addToTable, callWaiter, computeBill, findOrCreateGuest, seatGuest } from '../../services/ops';
+import type { GuestRequest, PublicView } from '../../services/guestOps';
+import { computeBill } from '../../services/ops';
 import NotFound from '../NotFound';
-
-const guestKey = (rid: string) => `airqr:guest:${rid}`;
 
 export default function TablePage() {
   const { slug = '', table = '' } = useParams();
   const n = Number(table);
   const run = useAction();
   const toast = useToast();
-  const [r, setR] = useState<Restaurant | null | undefined>(undefined);
-  const [d, setD] = useState<RestaurantData | null>(null);
-  const [guestId, setGuestId] = useState<string | null>(null);
+  const [view, setView] = useState<PublicView | null | undefined>(undefined);
   const [cart, setCart] = useState<Record<string, number>>({});
   const [cat, setCat] = useState('All');
   const [vegOnly, setVegOnly] = useState(false);
   const [q, setQ] = useState('');
   const [note, setNote] = useState('');
   const [join, setJoin] = useState({ name: '', phone: '' });
+  const [joining, setJoining] = useState(false);
   const [skipJoin, setSkipJoin] = useState(false);
   const [usePoints, setUsePoints] = useState(true);
   const [tipPct, setTipPct] = useState(0);
   const [split, setSplit] = useState(1);
-  const [paidAt, setPaidAt] = useState<number | null>(null);
+  const [paid, setPaid] = useState<{ earned: number; name: string } | null>(null);
   const [rating, setRating] = useState(0);
   const [comment, setComment] = useState('');
   const [rated, setRated] = useState(false);
@@ -35,97 +34,72 @@ export default function TablePage() {
   const [cartOpen, setCartOpen] = useState(false);
 
   useEffect(() => {
-    let alive = true;
-    let unsub = () => {};
-    (async () => {
-      const rest = await db.getRestaurantBySlug(slug);
-      if (!alive) return;
-      setR(rest);
-      if (!rest) return;
-      setGuestId(localStorage.getItem(guestKey(rest.id)));
-      const load = async () => {
-        const [rr, dd] = await Promise.all([db.getRestaurant(rest.id), db.getData(rest.id)]);
-        if (alive) { setR(rr); setD(dd); }
-      };
-      await load();
-      unsub = db.subscribe(rest.id, load);
-    })();
-    return () => { alive = false; unsub(); };
-  }, [slug]);
+    setView(undefined);
+    return db.watchPublic(slug, n, setView);
+  }, [slug, n]);
 
-  const t = d?.tables.find((x) => x.number === n);
-  const guest: Guest | undefined = guestId ? d?.guests.find((g) => g.id === guestId) : undefined;
-  const tableGuest = t?.guestId ? d?.guests.find((g) => g.id === t.guestId) : undefined;
-  const billGuest = tableGuest ?? guest;
-  const menu = useMemo(() => (d?.menu ?? []).filter((m) => m.inStock && (!vegOnly || m.veg) && (cat === 'All' || m.category === cat) && m.name.toLowerCase().includes(q.toLowerCase())), [d, vegOnly, cat, q]);
-  const cats = useMemo(() => ['All', ...new Set((d?.menu ?? []).filter((m) => m.inStock).map((m) => m.category))], [d]);
+  const r = view?.restaurant;
+  const t = view?.table ?? null;
+  const guest = t?.guest ?? null;
+  const menu = useMemo(() => (view?.menu ?? []).filter((m) => m.inStock && (!vegOnly || m.veg) && (cat === 'All' || m.category === cat) && m.name.toLowerCase().includes(q.toLowerCase())), [view, vegOnly, cat, q]);
+  const cats = useMemo(() => ['All', ...new Set((view?.menu ?? []).map((m) => m.category))], [view]);
 
   useEffect(() => {
     if (r) document.title = `${r.name} · Table ${n}`;
   }, [r, n]);
+  useEffect(() => { if (guest) setJoining(false); }, [guest]);
 
   // Staff confirmed our payment → table moved on.
-  const confirmed = paidAt !== null && t && t.status !== 'payment_pending' && t.status !== 'bill_sent';
+  const confirmed = paid !== null && t && t.status !== 'payment_pending' && t.status !== 'bill_sent';
 
-  if (r === undefined) return <div className="min-h-dvh grid place-items-center font-black text-slate-400">Loading menu…</div>;
-  if (!r) return <NotFound message="We couldn't find this restaurant. If you are testing AirQR in local mode, open guest links on the same device as the restaurant login — cloud sync comes with Firebase." />;
-  if (!d) return <div className="min-h-dvh grid place-items-center font-black text-slate-400">Loading menu…</div>;
+  if (view === undefined) return <div className="min-h-dvh grid place-items-center font-black text-slate-400">Loading menu…</div>;
+  if (!view || !r) return <NotFound message={AUTH_MODE === 'local'
+    ? "We couldn't find this restaurant. In local preview mode, open guest links on the same device as the restaurant login."
+    : "We couldn't find this restaurant. Please ask the staff for help."} />;
   if (!t) return <NotFound message={`Table ${table} doesn't exist at ${r.name}. Please ask the staff for help.`} />;
 
+  const send = (req: GuestRequest) => db.sendGuestRequest(r.id, n, req);
   const cartLines: OrderLine[] = Object.entries(cart).filter(([, qty]) => qty > 0).map(([id, qty]) => {
-    const m = d.menu.find((x) => x.id === id)!;
-    return { itemId: id, name: m.name, price: m.price, qty };
+    const m = view.menu.find((x) => x.id === id);
+    return { itemId: id, name: m?.name ?? '', price: m?.price ?? 0, qty };
   }).filter((l) => l.name);
   const cartCount = cartLines.reduce((s, l) => s + l.qty, 0);
   const cartTotal = cartLines.reduce((s, l) => s + l.qty * l.price, 0);
-  const preBill = computeBill(t, r, billGuest, Number.MAX_SAFE_INTEGER, 0);
+  const tbl = { lines: t.lines } as Table;
+  const g = guest ? ({ points: guest.points } as Guest) : undefined;
+  const preBill = computeBill(tbl, r, g, Number.MAX_SAFE_INTEGER, 0);
   const tip = Math.round((preBill.total * tipPct) / 100);
-  const bill = computeBill(t, r, billGuest, usePoints ? preBill.maxPts : 0, tip);
+  const bill = computeBill(tbl, r, g, usePoints ? preBill.maxPts : 0, tip);
   const billMode = t.status === 'bill_sent' || t.status === 'payment_pending';
 
-  const identify = () => run(async () => {
-    const g = await db.mutate(r.id, (x) => {
-      const g = findOrCreateGuest(x, join.name, join.phone);
-      seatGuest(x, n, g);
-      return g;
-    });
-    localStorage.setItem(guestKey(r.id), g.id);
-    setGuestId(g.id);
-  }, 'Welcome! Your points will be added automatically ⭐');
+  const identify = async () => {
+    if (normalizePhone(join.phone).length !== 10) return run(async () => { throw new Error('Enter a valid 10-digit mobile number'); });
+    const ok = await run(() => send({ type: 'join', name: join.name, phone: join.phone }).then(() => true), 'Welcome! Your points will be added automatically ⭐');
+    if (ok) setJoining(true);
+  };
 
   const placeOrder = async () => {
-    const k = await run(() => db.mutate(r.id, (x) => {
-      if (guest) seatGuest(x, n, x.guests.find((g) => g.id === guest.id));
-      return addToTable(x, n, cartLines, 'customer', note);
-    }));
-    if (k) { setCart({}); setNote(''); setCartOpen(false); toast('Order sent to the kitchen 👨‍🍳'); }
+    const ok = await run(() => send({ type: 'order', note, lines: cartLines.map((l) => ({ itemId: l.itemId, qty: l.qty })) }).then(() => true));
+    if (ok) { setCart({}); setNote(''); setCartOpen(false); toast('Order sent to the kitchen 👨‍🍳'); }
   };
   const repeatUsual = () => {
     if (!guest?.usual.length) return;
     const next: Record<string, number> = { ...cart };
-    guest.usual.forEach((l) => { if (d.menu.some((m) => m.id === l.itemId && m.inStock)) next[l.itemId] = (next[l.itemId] ?? 0) + l.qty; });
+    guest.usual.forEach((l) => { if (view.menu.some((m) => m.id === l.itemId && m.inStock)) next[l.itemId] = (next[l.itemId] ?? 0) + l.qty; });
     setCart(next);
     setCartOpen(true);
   };
-  const askBill = () => run(() => db.mutate(r.id, (x) => {
-    const tt = x.tables.find((y) => y.number === n)!;
-    if (!tt.lines.length) throw new Error('Nothing ordered yet');
-    tt.status = 'bill_sent';
-  }), 'Here is your bill 🧾');
-  const iPaid = () => run(async () => {
-    await db.mutate(r.id, (x) => {
-      const tt = x.tables.find((y) => y.number === n)!;
-      tt.status = 'payment_pending';
-      tt.pendingPayment = { amount: bill.payable, mode: 'UPI', pointsRedeemed: bill.pointsRedeemed, tip: bill.tip, at: Date.now() };
-    });
-    setPaidAt(Date.now());
-  }, 'Thanks! Staff will confirm your payment in a moment.');
-  const payCash = () => run(() => db.mutate(r.id, (x) => callWaiter(x, n, `Wants to pay ${inr(bill.payable)} by cash/card`)), 'A waiter is coming to collect payment 🛎️');
+  const askBill = () => run(() => send({ type: 'bill' }), 'Bill requested 🧾');
+  const iPaid = async () => {
+    const ok = await run(() => send({ type: 'paid', pointsRedeemed: bill.pointsRedeemed, tip: bill.tip }).then(() => true), 'Thanks! Staff will confirm your payment in a moment.');
+    if (ok) setPaid({ earned: bill.earned, name: guest?.name ?? 'Guest' });
+  };
+  const payCash = () => run(() => send({ type: 'call', message: `Wants to pay ${inr(bill.payable)} by cash/card` }), 'A waiter is coming to collect payment 🛎️');
 
   const sendRating = (stars: number) => {
     setRating(stars);
     if (stars >= 4) {
-      run(() => db.mutate(r.id, (x) => { x.feedback.unshift({ id: uid('f_'), guestName: billGuest?.name || 'Guest', tableNumber: n, rating: stars, comment: '', createdAt: Date.now() }); }));
+      run(() => send({ type: 'feedback', rating: stars, comment: '', guestName: paid?.name ?? 'Guest' }));
       setRated(true);
     }
   };
@@ -138,7 +112,7 @@ export default function TablePage() {
           <div className="w-20 h-20 bg-green-500 text-white rounded-full grid place-items-center text-4xl mx-auto">✓</div>
           <h1 className="font-black text-2xl mt-3">Payment received!</h1>
           <p className="text-slate-500 text-sm">Dhanyavaad for dining at {r.name} 🙏</p>
-          {guest && <p className="font-black mt-3">⭐ You now have {guest.points} points</p>}
+          {paid && paid.earned > 0 && <p className="font-black mt-3">⭐ +{paid.earned} points added to your account</p>}
           <p className="label mt-5">Rate your visit</p>
           <div className="flex justify-center gap-1 mt-1">
             {[1, 2, 3, 4, 5].map((i) => <button key={i} aria-label={`${i} stars`} onClick={() => !rated && sendRating(i)} className={`text-4xl ${rating >= i ? 'text-amber-400' : 'text-slate-200'}`}>★</button>)}
@@ -148,13 +122,13 @@ export default function TablePage() {
             <div className="mt-3 text-left">
               <textarea className="input rounded-2xl" rows={3} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Tell the owner privately — what can we improve?" />
               <button className="btn-dark w-full mt-2" onClick={() => run(async () => {
-                await db.mutate(r.id, (x) => { x.feedback.unshift({ id: uid('f_'), guestName: billGuest?.name || 'Guest', tableNumber: n, rating, comment: comment.trim(), createdAt: Date.now() }); });
+                await send({ type: 'feedback', rating, comment, guestName: paid?.name ?? 'Guest' });
                 setRated(true);
               }, 'Sent privately to the owner 🙏')}>Send to owner</button>
             </div>
           )}
           {rated && <p className="text-green-600 font-bold text-sm mt-3">✓ Thank you for the feedback!</p>}
-          <button className="btn-primary w-full mt-5" onClick={() => { setPaidAt(null); setRating(0); setRated(false); }}>Back to menu</button>
+          <button className="btn-primary w-full mt-5" onClick={() => { setPaid(null); setRating(0); setRated(false); setComment(''); }}>Back to menu</button>
         </div>
       </div>
     );
@@ -183,7 +157,8 @@ export default function TablePage() {
           </div>
         </div>
 
-        {!guest && !skipJoin && r.loyalty.enabled && (
+        {!guest && joining && <div className="card p-4 mt-3 text-sm font-bold">⏳ Linking your loyalty account…</div>}
+        {!guest && !joining && !skipJoin && r.loyalty.enabled && (
           <div className="card p-4 mt-3">
             <p className="font-black">Earn points on this bill ⭐</p>
             <p className="text-xs text-slate-500">₹1 = {r.loyalty.pointsPerRupee} pts • {r.loyalty.redeemPoints} pts = {inr(r.loyalty.redeemValue)} off next time. No app, no password.</p>
@@ -201,7 +176,7 @@ export default function TablePage() {
             <div className="flex justify-between gap-2">
               <div>
                 <p className="text-xs font-black text-brand tracking-widest">YOUR BILL</p>
-                <h3 className="font-black text-2xl">Table {n}{billGuest ? ` • ${billGuest.name}` : ''}</h3>
+                <h3 className="font-black text-2xl">Table {n}{guest ? ` • ${guest.name}` : ''}</h3>
               </div>
               <span className="chip bg-green-100 text-green-700 h-fit">● LIVE</span>
             </div>
@@ -217,7 +192,7 @@ export default function TablePage() {
               {bill.earned > 0 && <p className="text-xs text-slate-600">You'll earn ⭐ {bill.earned} points on this bill</p>}
             </div>
             {preBill.maxPts > 0 && (
-              <label className="flex items-center gap-2 text-sm font-bold mt-3"><input type="checkbox" checked={usePoints} onChange={(e) => setUsePoints(e.target.checked)} /> Use {preBill.maxPts} points for {inr(computeBill(t, r, billGuest, preBill.maxPts, 0).discount)} off</label>
+              <label className="flex items-center gap-2 text-sm font-bold mt-3"><input type="checkbox" checked={usePoints} onChange={(e) => setUsePoints(e.target.checked)} /> Use {preBill.maxPts} points for {inr(computeBill(tbl, r, g, preBill.maxPts, 0).discount)} off</label>
             )}
             {t.status !== 'payment_pending' && (
               <>
@@ -335,7 +310,7 @@ export default function TablePage() {
         <div className="grid grid-cols-2 gap-2">
           {['Needs water 💧', 'Extra chutney / sauce', 'Cutlery / napkins', 'Clean the table', 'Need help'].map((m) => (
             <button key={m} className="btn-ghost py-3" onClick={async () => {
-              await run(() => db.mutate(r.id, (x) => callWaiter(x, n, m)), 'Waiter called — coming right away 🛎️');
+              await run(() => send({ type: 'call', message: m }), 'Waiter called — coming right away 🛎️');
               setCallOpen(false);
             }}>{m}</button>
           ))}

@@ -2,6 +2,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Logo, useAction } from '../components/ui';
 import { useSession } from '../lib/session';
 import { openDemo } from '../services/auth';
+import { demoEnabled } from '../services/firebase';
 
 const FEATURES = [
   ['▦', 'QR table ordering', 'Guests scan the table QR, browse your live menu and order from their seat. Orders go straight to the kitchen as KOTs.'],
@@ -48,7 +49,7 @@ export default function Landing() {
           </p>
           <div className="flex flex-wrap gap-2 mt-6">
             <Link to="/register" className="btn-primary text-base px-6 py-3.5">Register your restaurant</Link>
-            <button onClick={demo} className="btn-dark text-base px-6 py-3.5">Try the live demo</button>
+            {demoEnabled && <button onClick={demo} className="btn-dark text-base px-6 py-3.5">Try the live demo</button>}
           </div>
           <p className="text-xs text-slate-500 mt-3">Accounts are only for registered cafes and restaurants. Guests never need an account — they just scan.</p>
         </div>

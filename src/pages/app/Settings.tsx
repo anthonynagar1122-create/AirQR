@@ -5,7 +5,7 @@ import { Field, PageTitle, useAction } from '../../components/ui';
 import { slugify } from '../../lib/format';
 import { useSession } from '../../lib/session';
 import type { Restaurant, RestaurantData } from '../../lib/types';
-import { changePassword, logout } from '../../services/auth';
+import { AUTH_MODE, changePassword, logout } from '../../services/auth';
 import { db } from '../../services/db';
 import { useApp } from './ctx';
 
@@ -100,7 +100,9 @@ export default function Settings() {
 
       <div className="card p-5 mt-4 space-y-3">
         <h2 className="font-black text-lg">Data</h2>
-        <p className="text-sm text-slate-500">Data is currently stored in this browser ({data.guests.length} guests, {data.payments.length} bills). Download a backup regularly until cloud sync (Firebase) is switched on.</p>
+        <p className="text-sm text-slate-500">{AUTH_MODE === 'firebase'
+          ? `Data is stored in the cloud (Firebase) and synced live across devices. ${data.guests.length} guests, ${data.payments.length} recent bills. Download a backup any time.`
+          : `Data is currently stored in this browser (${data.guests.length} guests, ${data.payments.length} bills). Download a backup regularly until cloud sync (Firebase) is switched on.`}</p>
         <div className="flex flex-wrap gap-2">
           <button className="btn-ghost" onClick={exportJson}>⬇ Download backup</button>
           <button className="btn-ghost" onClick={() => file.current?.click()}>⬆ Restore backup</button>
@@ -110,7 +112,7 @@ export default function Settings() {
           <button className="btn bg-red-50 text-red-600" onClick={async () => {
             if (prompt(`This permanently deletes ${restaurant.name}, all staff logins and data. Type DELETE to confirm.`) !== 'DELETE') return;
             await run(() => db.deleteRestaurant(restaurant.id));
-            logout(); await refresh(); nav('/');
+            await logout(); await refresh(); nav('/');
           }}>Delete restaurant account</button>
         </div>
       </div>

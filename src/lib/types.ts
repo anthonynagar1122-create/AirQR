@@ -15,6 +15,8 @@ export interface Restaurant {
   gstPercent: number;
   googleReviewUrl: string;
   loyalty: LoyaltyRules;
+  /** Firebase uid of the owner; set when the restaurant is registered. */
+  ownerId?: string;
   createdAt: number;
 }
 

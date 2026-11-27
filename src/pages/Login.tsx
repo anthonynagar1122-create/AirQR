@@ -2,7 +2,8 @@ import { useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { Field, Logo, useAction } from '../components/ui';
 import { useSession } from '../lib/session';
-import { DEMO, login, openDemo } from '../services/auth';
+import { AUTH_MODE, DEMO, login, openDemo } from '../services/auth';
+import { demoEnabled } from '../services/firebase';
 
 export default function Login() {
   const { user, refresh } = useSession();
@@ -37,13 +38,13 @@ export default function Login() {
           <Field label="Email"><input className="input" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
           <Field label="Password"><input className="input" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
           <button disabled={busy} className="btn-primary w-full py-3">{busy ? 'Logging in…' : 'Log in'}</button>
-          <p className="text-xs text-slate-500 text-center">Forgot your password? Ask your restaurant owner to reset it from Staff.</p>
+          <p className="text-xs text-slate-500 text-center">Forgot your password? {AUTH_MODE === 'firebase' ? 'Ask your restaurant owner to send you a reset email from Staff.' : 'Ask your restaurant owner to reset it from Staff.'}</p>
         </form>
-        <div className="card p-4 mt-3 text-sm">
+        {demoEnabled && <div className="card p-4 mt-3 text-sm">
           <p className="font-black">Just looking?</p>
-          <p className="text-slate-500">Demo login: <code>{DEMO.email}</code> / <code>{DEMO.password}</code>. Staff demo logins (e.g. <code>kitchen@udupisagar.in</code>) use the same password.</p>
+          <p className="text-slate-500">Demo login: <code>{DEMO.email}</code> / <code>{DEMO.password}</code>.{AUTH_MODE === 'local' && <> Staff demo logins (e.g. <code>kitchen@udupisagar.in</code>) use the same password.</>}</p>
           <button onClick={demo} className="btn-dark w-full mt-3">Open demo restaurant</button>
-        </div>
+        </div>}
         <p className="text-center text-sm mt-4">New restaurant? <Link to="/register" className="font-black text-brand">Register here</Link></p>
       </div>
     </div>

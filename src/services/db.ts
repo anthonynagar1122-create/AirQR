@@ -8,6 +8,9 @@
  * and Firebase Auth, then change the `db` export at the bottom of this file.
  */
 import type { Restaurant, RestaurantData, User } from '../lib/types';
+import { firebaseEnabled } from './firebase';
+import { FirestoreBackend } from './db.firestore';
+import { applyGuestRequest, publicMenu, publicTable, type GuestRequest, type PublicView } from './guestOps';
 import { emptyData } from './ops';
 
 export interface Backend {
@@ -15,7 +18,6 @@ export interface Backend {
   getRestaurantBySlug(slug: string): Promise<Restaurant | null>;
   saveRestaurant(r: Restaurant): Promise<void>;
   deleteRestaurant(id: string): Promise<void>;
-  getUserByEmail(email: string): Promise<User | null>;
   getUser(id: string): Promise<User | null>;
   listUsers(restaurantId: string): Promise<User[]>;
   saveUser(u: User): Promise<void>;
@@ -26,6 +28,13 @@ export interface Backend {
   mutate<T>(restaurantId: string, fn: (d: RestaurantData) => T): Promise<T>;
   /** Live updates for a restaurant's data and profile. Returns unsubscribe. */
   subscribe(restaurantId: string, cb: () => void): () => void;
+
+  /** Guest side: live public view (restaurant, in-stock menu, one table). `null` = not found. */
+  watchPublic(slug: string, tableNumber: number, cb: (v: PublicView | null) => void): () => void;
+  /** Guest side: submit an order / waiter call / join / bill / paid / feedback request. */
+  sendGuestRequest(restaurantId: string, tableNumber: number, req: GuestRequest): Promise<void>;
+  /** Staff side: apply queued guest requests while a staff screen is open. Returns stop(). */
+  startRequestProcessor(restaurantId: string, onError: (msg: string) => void): () => void;
 }
 
 const K = {
@@ -43,7 +52,7 @@ function read<T>(key: string, fallback: T): T {
   }
 }
 
-class LocalBackend implements Backend {
+export class LocalBackend implements Backend {
   private channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('airqr') : null;
   private listeners = new Map<string, Set<() => void>>();
 
@@ -128,6 +137,34 @@ class LocalBackend implements Backend {
     this.listeners.get(restaurantId)!.add(cb);
     return () => { this.listeners.get(restaurantId)?.delete(cb); };
   }
+
+  watchPublic(slug: string, tableNumber: number, cb: (v: PublicView | null) => void) {
+    let unsub = () => {};
+    let alive = true;
+    (async () => {
+      const r = await this.getRestaurantBySlug(slug);
+      if (!alive) return;
+      if (!r) return cb(null);
+      const load = async () => {
+        const [rr, d] = await Promise.all([this.getRestaurant(r.id), this.getData(r.id)]);
+        if (alive && rr) cb({ restaurant: rr, ...publicMenu(d), table: publicTable(d, tableNumber) });
+      };
+      await load();
+      unsub = this.subscribe(r.id, load);
+    })();
+    return () => { alive = false; unsub(); };
+  }
+
+  async sendGuestRequest(restaurantId: string, tableNumber: number, req: GuestRequest) {
+    const r = await this.getRestaurant(restaurantId);
+    if (!r) throw new Error('Restaurant not found');
+    await this.mutate(restaurantId, (d) => { applyGuestRequest(d, r, tableNumber, req); });
+  }
+
+  startRequestProcessor() {
+    return () => {}; // local requests are applied immediately
+  }
 }
 
-export const db: Backend = new LocalBackend();
+export const localBackend = new LocalBackend();
+export const db: Backend = firebaseEnabled ? new FirestoreBackend() : localBackend;

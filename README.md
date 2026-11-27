@@ -46,24 +46,52 @@ src/
   pages/customer/*     guest QR page
 ```
 
-### Current storage: browser-local (preview mode)
+### Storage modes
 
-Data lives in the browser's `localStorage`, and open tabs stay in sync live. This means the guest QR page
-only works **on the same device/browser** as the restaurant login. Real multi-device use needs a cloud backend.
+| Mode | When | Notes |
+|---|---|---|
+| **Firebase** | `VITE_FIREBASE_API_KEY` + `VITE_FIREBASE_PROJECT_ID` are set | Firebase Auth logins, Cloud Firestore data, live sync across all devices |
+| **Local preview** | No Firebase env vars | Data in the browser's localStorage; guest QR links only work on the same device |
 
-### Moving to Firebase
+#### Firestore layout (`src/services/db.firestore.ts`)
 
-1. `npm i firebase`, copy `.env.example` → `.env.local` and fill in the `VITE_FIREBASE_*` values
-   (also add them as Environment Variables in Vercel).
-2. Implement `Backend` from `src/services/db.ts` with Firestore:
-   `restaurants/{id}`, `restaurants/{id}/private/data` (or split into sub-collections), `users/{uid}`.
-   `mutate()` becomes `runTransaction`, `subscribe()` becomes `onSnapshot`.
-3. Replace hashing in `src/services/auth.ts` with Firebase Auth (`createUserWithEmailAndPassword`,
-   `signInWithEmailAndPassword`); keep the same exported functions so pages don't change.
-   Staff creation should go through a Cloud Function (Admin SDK) so the owner stays signed in.
-4. Security rules: staff can read/write only their `restaurantId`; guests can read the public menu
-   and write orders/waiter calls for a table, nothing else.
-5. Drive / file storage (menu photos, backups) can then use Firebase Storage or the Google Drive API.
+```
+restaurants/{rid}                  profile (public: name, UPI ID, GST %, loyalty rules)
+restaurants/{rid}/private/data     tables, menu, guests (CRM), KOTs, recent bills — staff only
+restaurants/{rid}/public/menu      in-stock menu — public
+restaurants/{rid}/tables/{n}       what a guest at table n sees — public
+restaurants/{rid}/requests/{id}    guest requests (order, waiter call, join, bill, paid, feedback) — public create only
+restaurants/{rid}/payments/{id}    full bill history — staff
+slugs/{slug}                       guest link → restaurant
+users/{uid}                        staff profile: restaurantId, role, active
+```
+
+Guests never read private data. Their requests are validated (server-side prices, stock, limits) and applied
+by the staff app that's open in the restaurant (dashboard, tables or kitchen screen). **Keep at least one staff
+screen open during service** so guest orders flow in. These rules are in `firestore.rules`.
+
+The private document keeps the latest 400 bills for reports (all bills are kept in `payments/`) and fits roughly
+2,000–3,000 guests. Moving guests to their own collection is the next step when a restaurant outgrows that.
+
+#### Firebase setup
+
+1. Create a Firebase project, add a **Web app**, enable **Authentication → Email/Password**, create a
+   **Cloud Firestore** database (region e.g. `asia-south1` Mumbai).
+2. Deploy the rules: `npx firebase-tools deploy --only firestore --project <project-id>`.
+3. Add the `VITE_FIREBASE_*` values from `.env.example` to **Vercel → Settings → Environment Variables**
+   (Production and Preview), then redeploy.
+4. Firebase Console → Authentication → Settings → **Authorized domains**: add your Vercel domain(s).
+
+Staff passwords: owners send a reset email from **Staff** (Firebase does not let a browser set someone else's password).
+
+#### Test against emulators
+
+```bash
+npm run emulators                       # Auth + Firestore with firestore.rules
+# .env.local: VITE_FIREBASE_API_KEY=demo-key, VITE_FIREBASE_PROJECT_ID=demo-airqr,
+#             VITE_FIREBASE_APP_ID=1:1:web:1, VITE_USE_EMULATORS=true
+npm run dev
+```
 
 ## Deploy (Vercel)
 

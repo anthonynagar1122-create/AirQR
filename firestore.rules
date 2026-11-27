@@ -1,0 +1,104 @@
+rules_version = '2';
+
+// AirQR security rules.
+// - Restaurant profile, public menu and table projections: readable by anyone (guests scan a QR, no login).
+// - Private data (guests/CRM, bills, KOTs): only active staff of that restaurant.
+// - Guests can only CREATE requests (order, waiter call, join, bill, paid, feedback); staff apply them.
+// - Only the owner manages staff profiles, restaurant settings and deletion.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function profilePath() { return /databases/$(database)/documents/users/$(request.auth.uid); }
+    function me() { return get(profilePath()).data; }
+    function isStaff(rid) {
+      return signedIn() && exists(profilePath()) && me().restaurantId == rid && me().active == true;
+    }
+    function isOwner(rid) { return isStaff(rid) && me().role == 'owner'; }
+    function isManager(rid) { return isStaff(rid) && me().role in ['owner', 'manager']; }
+    function restaurantAfter(rid) { return getAfter(/databases/$(database)/documents/restaurants/$(rid)); }
+
+    match /restaurants/{rid} {
+      allow read: if true;
+      allow create: if signedIn()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.id == rid
+        && request.resource.data.slug is string;
+      allow update: if isOwner(rid)
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.id == rid;
+      allow delete: if isOwner(rid);
+
+      // Staff-only operational data (CRM, bills, kitchen tickets).
+      match /private/{docId} {
+        allow read, write: if isStaff(rid);
+      }
+
+      // Public projections written by staff transactions.
+      match /public/{docId} {
+        allow read: if true;
+        allow write: if isStaff(rid);
+      }
+      match /tables/{tableId} {
+        allow read: if true;
+        allow write: if isStaff(rid);
+      }
+
+      // Permanent bill history.
+      match /payments/{paymentId} {
+        allow read: if isManager(rid);
+        allow create: if isStaff(rid);
+        allow delete: if isOwner(rid);
+      }
+
+      // Guest request queue: anyone may create a well-formed request; staff read and consume it.
+      match /requests/{requestId} {
+        allow create: if validRequest(request.resource.data);
+        allow read, delete: if isStaff(rid);
+      }
+    }
+
+    function validRequest(d) {
+      return d.keys().hasOnly(['type', 'tableNumber', 'payload', 'createdAt'])
+        && d.keys().hasAll(['type', 'tableNumber', 'payload', 'createdAt'])
+        && d.type in ['order', 'call', 'join', 'bill', 'paid', 'feedback']
+        && d.tableNumber is int && d.tableNumber > 0 && d.tableNumber < 1000
+        && d.payload is map && d.payload.size() <= 6
+        && (!('lines' in d.payload) || (d.payload.lines is list && d.payload.lines.size() <= 30))
+        && (!('note' in d.payload) || (d.payload.note is string && d.payload.note.size() <= 200))
+        && (!('message' in d.payload) || (d.payload.message is string && d.payload.message.size() <= 80))
+        && (!('comment' in d.payload) || (d.payload.comment is string && d.payload.comment.size() <= 500))
+        && d.createdAt == request.time;
+    }
+
+    // Guest link names → restaurant id.
+    match /slugs/{slug} {
+      allow read: if true;
+      allow create: if signedIn()
+        && restaurantAfter(request.resource.data.restaurantId).data.ownerId == request.auth.uid
+        && restaurantAfter(request.resource.data.restaurantId).data.slug == slug;
+      allow delete: if signedIn()
+        && get(/databases/$(database)/documents/restaurants/$(resource.data.restaurantId)).data.ownerId == request.auth.uid;
+    }
+
+    // Staff profiles. Firebase Auth holds the password; this holds restaurant + role.
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isStaff(resource.data.restaurantId));
+      allow create: if signedIn() && (
+        // Owner creating their own profile right after registering the restaurant.
+        (request.auth.uid == uid
+          && request.resource.data.role == 'owner'
+          && get(/databases/$(database)/documents/restaurants/$(request.resource.data.restaurantId)).data.ownerId == uid)
+        // Owner adding a staff member.
+        || (isOwner(request.resource.data.restaurantId) && request.resource.data.role != 'owner')
+      ) && request.resource.data.id == uid;
+      allow update: if isOwner(resource.data.restaurantId)
+        && request.resource.data.restaurantId == resource.data.restaurantId
+        && request.resource.data.id == uid
+        && (resource.data.role == 'owner') == (request.resource.data.role == 'owner')
+        && (uid != request.auth.uid || request.resource.data.active == true);
+      allow delete: if isOwner(resource.data.restaurantId)
+        && (resource.data.role != 'owner' || uid == request.auth.uid);
+    }
+  }
+}

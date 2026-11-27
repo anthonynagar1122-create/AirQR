@@ -1,6 +1,6 @@
 import { useCallback, useEffect } from 'react';
 import { Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Logo } from '../../components/ui';
+import { Logo, useToast } from '../../components/ui';
 import { NAV, ROLE_LABEL, useRestaurantLive, useSession } from '../../lib/session';
 import type { RestaurantData, Role } from '../../lib/types';
 import { logout } from '../../services/auth';
@@ -14,6 +14,13 @@ export default function AppLayout() {
   const nav = useNavigate();
 
   const mutate = useCallback(<T,>(fn: (d: RestaurantData) => T) => db.mutate(user!.restaurantId, fn), [user]);
+
+  const toast = useToast();
+  // Applies orders/waiter calls/payments sent from guests' phones (Firebase mode).
+  useEffect(() => {
+    if (!user) return;
+    return db.startRequestProcessor(user.restaurantId, (msg) => toast(msg, 'err'));
+  }, [user, toast]);
 
   const calls = data?.waiterCalls.length ?? 0;
   const newKots = data?.kots.filter((k) => k.status === 'New').length ?? 0;
@@ -32,7 +39,7 @@ export default function AppLayout() {
 
   const can = (...roles: Role[]) => roles.includes(user.role);
   const ctx: AppCtx = { user, restaurant, data, mutate, can };
-  const signOut = async () => { logout(); await refresh(); nav('/login'); };
+  const signOut = async () => { await logout(); await refresh(); nav('/login'); };
 
   return (
     <div className="min-h-dvh">

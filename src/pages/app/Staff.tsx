@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Field, Modal, PageTitle, useAction } from '../../components/ui';
 import { ROLE_LABEL } from '../../lib/session';
 import type { Role, User } from '../../lib/types';
-import { createStaff, resetStaffPassword } from '../../services/auth';
+import { AUTH_MODE, createStaff, resetStaffPassword } from '../../services/auth';
 import { db } from '../../services/db';
 import { useApp } from './ctx';
 
@@ -40,11 +40,15 @@ export default function Staff() {
                   {(['manager', 'waiter', 'kitchen'] as const).map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
                 </select>
                 <button className="btn-ghost py-1.5 px-3 text-xs" onClick={() => {
+                  if (AUTH_MODE === 'firebase') {
+                    if (confirm(`Email a password reset link to ${u.email}?`)) run(() => resetStaffPassword(u.id), `Reset link sent to ${u.email}`);
+                    return;
+                  }
                   const p = prompt(`New password for ${u.name} (min 8 characters)`);
                   if (p) run(() => resetStaffPassword(u.id, p), 'Password reset ✓');
-                }}>Reset password</button>
+                }}>{AUTH_MODE === 'firebase' ? 'Send reset email' : 'Reset password'}</button>
                 <button className="btn-ghost py-1.5 px-3 text-xs" onClick={() => run(() => db.saveUser({ ...u, active: !u.active }), u.active ? 'Login disabled' : 'Login enabled')}>{u.active ? 'Disable' : 'Enable'}</button>
-                <button className="btn py-1.5 px-3 text-xs bg-red-50 text-red-600" onClick={() => confirm(`Remove ${u.name}'s login?`) && run(() => db.deleteUser(u.id), 'Staff removed')}>Remove</button>
+                <button className="btn py-1.5 px-3 text-xs bg-red-50 text-red-600" onClick={() => confirm(`Remove ${u.name}'s access to ${restaurant.name}?`) && run(() => db.deleteUser(u.id), 'Staff removed')}>Remove</button>
               </div>
             )}
           </div>
