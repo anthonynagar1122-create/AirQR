@@ -9,13 +9,20 @@ import { connectFirestoreEmulator, initializeFirestore, persistentLocalCache, pe
 
 const env = import.meta.env;
 
+/** Reads VITE_FIREBASE_<NAME>, falling back to FIREBASE_<NAME> / FIREBASE_<camelName>. */
+const pick = (name: string, camel: string): string | undefined => {
+  const v = env[`VITE_FIREBASE_${name}`] ?? env[`FIREBASE_${name}`] ?? env[`FIREBASE_${camel}`] ?? env[`VITE_FIREBASE_${camel}`];
+  return typeof v === 'string' && v.trim() ? v.trim() : undefined;
+};
+
 export const firebaseConfig: FirebaseOptions = {
-  apiKey: env.VITE_FIREBASE_API_KEY,
-  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN,
-  projectId: env.VITE_FIREBASE_PROJECT_ID,
-  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET,
-  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID,
-  appId: env.VITE_FIREBASE_APP_ID,
+  apiKey: pick('API_KEY', 'apiKey'),
+  authDomain: pick('AUTH_DOMAIN', 'authDomain'),
+  projectId: pick('PROJECT_ID', 'projectId'),
+  storageBucket: pick('STORAGE_BUCKET', 'storageBucket'),
+  messagingSenderId: pick('MESSAGING_SENDER_ID', 'messagingSenderId'),
+  appId: pick('APP_ID', 'appId'),
+  measurementId: pick('MEASUREMENT_ID', 'measurementId'),
 };
 
 export const firebaseEnabled = Boolean(firebaseConfig.apiKey && firebaseConfig.projectId);
