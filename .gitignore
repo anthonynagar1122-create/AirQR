@@ -8,3 +8,4 @@ firebase-debug.log
 firestore-debug.log
 .firebase
 *.tsbuildinfo
+test-results\nplaywright-report\n

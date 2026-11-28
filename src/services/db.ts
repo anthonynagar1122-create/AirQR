@@ -27,7 +27,7 @@ export interface Backend {
   /** Atomically read-modify-write the restaurant's operational data. */
   mutate<T>(restaurantId: string, fn: (d: RestaurantData) => T): Promise<T>;
   /** Live updates for a restaurant's data and profile. Returns unsubscribe. */
-  subscribe(restaurantId: string, cb: () => void): () => void;
+  subscribe(restaurantId: string, cb: () => void, onConnectionChange?: (connected: boolean) => void): () => void;
 
   /** Guest side: live public view (restaurant, in-stock menu, one table). `null` = not found. */
   watchPublic(slug: string, tableNumber: number, cb: (v: PublicView | null) => void): () => void;
@@ -132,9 +132,10 @@ export class LocalBackend implements Backend {
     this.notify(restaurantId);
     return result;
   }
-  subscribe(restaurantId: string, cb: () => void) {
+  subscribe(restaurantId: string, cb: () => void, onConnectionChange?: (connected: boolean) => void) {
     if (!this.listeners.has(restaurantId)) this.listeners.set(restaurantId, new Set());
     this.listeners.get(restaurantId)!.add(cb);
+    onConnectionChange?.(true);
     return () => { this.listeners.get(restaurantId)?.delete(cb); };
   }
 

@@ -30,6 +30,8 @@ interface Live {
   restaurant: Restaurant | null | undefined;
   data: RestaurantData | null | undefined;
   listeners: Set<() => void>;
+  statusListeners: Set<(connected: boolean) => void>;
+  connected: boolean;
   stop: () => void;
 }
 
@@ -186,23 +188,57 @@ export class FirestoreBackend implements Backend {
     this.live.get(rid)?.listeners.forEach((cb) => cb());
   }
 
-  subscribe(restaurantId: string, cb: () => void) {
+  subscribe(restaurantId: string, cb: () => void, onConnectionChange?: (connected: boolean) => void) {
     let l = this.live.get(restaurantId);
     if (!l) {
-      const entry: Live = { restaurant: undefined, data: undefined, listeners: new Set(), stop: () => {} };
+      const entry: Live = {
+        restaurant: undefined,
+        data: undefined,
+        listeners: new Set(),
+        statusListeners: new Set(),
+        connected: false,
+        stop: () => {},
+      };
       const fire = () => entry.listeners.forEach((f) => f());
-      const report = (e: unknown) => console.error('AirQR live update failed', e);
-      const u1 = onSnapshot(this.rRef(restaurantId), (s) => { entry.restaurant = s.exists() ? (s.data() as Restaurant) : null; fire(); }, report);
-      const u2 = onSnapshot(this.privRef(restaurantId), (s) => { entry.data = s.exists() ? (s.data() as RestaurantData) : null; fire(); }, report);
+      const serverSnapshots = new Set<number>();
+      const updateConnection = (index: number, fromCache: boolean) => {
+        if (fromCache) serverSnapshots.delete(index);
+        else serverSnapshots.add(index);
+        const connected = serverSnapshots.size === 2;
+        if (entry.connected !== connected) {
+          entry.connected = connected;
+          entry.statusListeners.forEach((listener) => listener(connected));
+        }
+      };
+      const report = (e: unknown) => {
+        entry.connected = false;
+        entry.statusListeners.forEach((listener) => listener(false));
+        console.error('AirQR live update failed', e);
+      };
+      const u1 = onSnapshot(this.rRef(restaurantId), { includeMetadataChanges: true }, (s) => {
+        entry.restaurant = s.exists() ? (s.data() as Restaurant) : null;
+        updateConnection(1, s.metadata.fromCache);
+        fire();
+      }, report);
+      const u2 = onSnapshot(this.privRef(restaurantId), { includeMetadataChanges: true }, (s) => {
+        entry.data = s.exists() ? (s.data() as RestaurantData) : null;
+        updateConnection(2, s.metadata.fromCache);
+        fire();
+      }, report);
       entry.stop = () => { u1(); u2(); };
       this.live.set(restaurantId, entry);
       l = entry;
     }
     l.listeners.add(cb);
+    if (onConnectionChange) {
+      l.statusListeners.add(onConnectionChange);
+      onConnectionChange(l.connected);
+    }
     return () => {
       const e = this.live.get(restaurantId);
       if (!e) return;
       e.listeners.delete(cb);
+      if (onConnectionChange) e.statusListeners.delete(onConnectionChange);
       if (!e.listeners.size) { e.stop(); this.live.delete(restaurantId); }
     };
   }
@@ -272,5 +308,4 @@ export class FirestoreBackend implements Backend {
     return onSnapshot(q, (snap) => {
       snap.docChanges().forEach((c) => { if (c.type === 'added') process(c.doc.id); });
     }, (e) => onError(`Guest orders unavailable: ${friendlyError(e).message}`));
-  }
-}
+  

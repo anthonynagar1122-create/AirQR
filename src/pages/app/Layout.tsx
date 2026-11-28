@@ -9,7 +9,7 @@ import type { AppCtx } from './ctx';
 
 export default function AppLayout() {
   const { user, loading, refresh } = useSession();
-  const { restaurant, data } = useRestaurantLive(user?.restaurantId);
+  const { restaurant, data, syncStatus } = useRestaurantLive(user?.restaurantId);
   const loc = useLocation();
   const nav = useNavigate();
 
@@ -49,11 +49,12 @@ export default function AppLayout() {
             <div className="flex items-center gap-3 min-w-0">
               <Logo small />
               <div className="min-w-0 border-l border-orange-100 pl-3">
-                <p className="font-black text-sm truncate">{restaurant.name}</p>
+                <p className="font-black text-sm truncate" data-testid="restaurant-title">{restaurant.name}</p>
                 <p className="text-[11px] text-slate-500 font-semibold truncate">{[restaurant.address, restaurant.city].filter(Boolean).join(' • ')}</p>
               </div>
             </div>
             <div className="flex items-center gap-2">
+              <span data-testid="sync-status" role="status" aria-live="polite" title={syncStatus === "synced" ? "Firestore is connected and receiving live updates" : syncStatus === "offline" ? "Live updates are unavailable; changes may be pending" : syncStatus === "local" ? "This browser is using local preview storage" : "Connecting to Firestore"} className={syncStatus === "synced" ? "chip bg-green-100 text-green-800" : syncStatus === "offline" ? "chip bg-red-100 text-red-700" : "chip bg-slate-100 text-slate-600"}>{syncStatus === "synced" ? "● Live sync" : syncStatus === "offline" ? "● Offline" : syncStatus === "local" ? "Local preview" : "◌ Connecting"}</span>
               {calls > 0 && can('owner', 'manager', 'waiter') && (
                 <NavLink to="/app/kitchen" className="chip bg-amber-100 text-amber-800 animate-pulse">🛎️ {calls} waiter call{calls > 1 ? 's' : ''}</NavLink>
               )}
@@ -61,7 +62,7 @@ export default function AppLayout() {
               <button onClick={signOut} className="btn-ghost py-1.5 px-3 text-xs">Log out</button>
             </div>
           </div>
-          <nav className="flex gap-2 mt-3 overflow-x-auto no-scrollbar pb-1">
+          <nav aria-label="Primary navigation" data-testid="primary-navigation" className="flex gap-2 mt-3 overflow-x-auto no-scrollbar pb-1">
             {allowed.map((n) => (
               <NavLink key={n.to} to={`/app/${n.to}`}
                 className={({ isActive }) => `whitespace-nowrap px-3 py-2 rounded-full text-xs font-black border ${isActive ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-orange-100 hover:border-brand'}`}>
