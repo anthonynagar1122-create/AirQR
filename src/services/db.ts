@@ -10,7 +10,7 @@
 import type { Restaurant, RestaurantData, User } from '../lib/types';
 import { firebaseEnabled } from './firebase';
 import { FirestoreBackend } from './db.firestore';
-import { applyGuestRequest, publicMenu, publicRestaurant, publicTable, type GuestRequest, type PublicView } from './guestOps';
+import { applyGuestRequest, publicMenu, publicRestaurant, publicTable, type FailedGuestRequest, type GuestRequest, type PublicView } from './guestOps';
 import { emptyData } from './ops';
 import { secureToken } from '../lib/format';
 
@@ -32,10 +32,10 @@ export interface Backend {
 
   /** Guest side: live public view (restaurant, in-stock menu, one table). `null` = not found. */
   watchPublic(slug: string, tableNumber: number, qrToken: string, cb: (v: PublicView | null) => void): () => void;
-  /** Guest side: submit an order / waiter call / join / bill / paid / feedback request. */
+  /** Guest side: submit an order, waiter call, bill, payment notification or feedback request. */
   sendGuestRequest(restaurantId: string, tableNumber: number, qrToken: string, req: GuestRequest): Promise<void>;
-  /** Staff side: apply queued guest requests while a staff screen is open. Returns stop(). */
-  startRequestProcessor(restaurantId: string, onError: (msg: string) => void): () => void;
+  watchFailedGuestRequests(restaurantId: string, cb: (requests: FailedGuestRequest[]) => void): () => void;
+  retryFailedGuestRequest(restaurantId: string, requestId: string): Promise<void>;
 }
 
 const K = {
@@ -179,9 +179,15 @@ export class LocalBackend implements Backend {
     });
   }
 
-  startRequestProcessor() {
-    return () => {}; // local requests are applied immediately
+  watchFailedGuestRequests(_restaurantId: string, cb: (requests: FailedGuestRequest[]) => void) {
+    cb([]);
+    return () => {};
   }
+
+  async retryFailedGuestRequest() {
+    throw new Error('Failed guest request recovery is available in Firebase mode only');
+  }
+
 }
 
 export const localBackend = new LocalBackend();

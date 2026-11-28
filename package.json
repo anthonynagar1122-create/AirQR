@@ -12,7 +12,9 @@
     "deploy:rules": "firebase deploy --only firestore",
     "test:e2e": "node scripts/run-e2e.mjs",
     "test:e2e:spec": "playwright test --workers=1",
-    "test:unit": "vitest run tests/unit"
+    "test:unit": "vitest run tests/unit",
+    "functions:build": "npm --prefix functions run build",
+    "functions:lint": "npm --prefix functions run lint"
   },
   "dependencies": {
     "firebase": "^11.10.0",

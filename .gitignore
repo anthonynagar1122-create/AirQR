@@ -10,3 +10,5 @@ firestore-debug.log
 *.tsbuildinfo
 test-results
 playwright-report
+
+functions/lib

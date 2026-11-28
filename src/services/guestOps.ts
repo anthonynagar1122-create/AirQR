@@ -104,3 +104,14 @@ export function applyGuestRequest(d: RestaurantData, r: Restaurant, n: number, r
       throw new Error('Unknown request');
   }
 }
+
+
+export interface FailedGuestRequest {
+  id: string;
+  type: GuestRequest['type'];
+  tableNumber: number;
+  attemptCount: number;
+  failureCode: string;
+  lastErrorMessage: string;
+  failedAt: number | null;
+}

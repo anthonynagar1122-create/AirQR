@@ -6,7 +6,7 @@
  *   restaurants/{rid}/public/menu       In-stock menu projection (public read)
  *   restaurants/{rid}/tables/{number}   Legacy predictable path (staff-only)
  *   restaurants/{rid}/publicTables/{token} Token-bound guest projection (public get)
- *   restaurants/{rid}/requests/{id}     Guest requests queue (public create, staff read/delete)
+ *   restaurants/{rid}/requests/{id}     Durable guest request queue (public create, manager read, owner delete)
  *   restaurants/{rid}/payments/{id}     Permanent bill history (staff)
  *   slugs/{slug}                        Guest link name → restaurant id
  *   users/{uid}                         Staff profile: restaurantId, role, active
@@ -15,19 +15,18 @@
  * projections, so guests only ever see what they are meant to.
  */
 import {
-  addDoc, collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, orderBy, query, runTransaction,
-  serverTimestamp, setDoc, where, writeBatch, type DocumentReference, type Firestore, type Transaction,
+  addDoc, collection, deleteDoc, doc, getDoc, getDocs, limit, onSnapshot, orderBy, query, runTransaction, serverTimestamp, setDoc, where, writeBatch, type DocumentReference, type Firestore, type Transaction,
 } from 'firebase/firestore';
+import { getApp } from 'firebase/app';
+import { getFunctions, httpsCallable } from 'firebase/functions';
 import type { Restaurant, RestaurantData, User } from '../lib/types';
 import type { Backend } from './db';
 import { fbAuth, friendlyError, fs } from './firebase';
-import { applyGuestRequest, publicMenu, publicRestaurant, publicTable, type GuestRequest, type PublicMenu, type PublicRestaurant, type PublicTable, type PublicView } from './guestOps';
+import { publicMenu, publicRestaurant, publicTable, type FailedGuestRequest, type GuestRequest, type PublicMenu, type PublicRestaurant, type PublicTable, type PublicView } from './guestOps';
 import { emptyData } from './ops';
 import { secureToken } from '../lib/format';
-
 const LIMITS = { payments: 400, kots: 150, pointsTx: 400, feedback: 200, campaigns: 50, waiterCalls: 50 };
 const MAX_DOC_CHARS = 950_000; // Firestore documents are capped at 1 MiB
-
 interface Live {
   restaurant: Restaurant | null | undefined;
   data: RestaurantData | null | undefined;
@@ -36,17 +35,14 @@ interface Live {
   connected: boolean;
   stop: () => void;
 }
-
 export class FirestoreBackend implements Backend {
   private db: Firestore;
   private live = new Map<string, Live>();
   private migratedPublicViews = new Set<string>();
-
   constructor() {
     if (!fs) throw new Error('Firebase is not configured');
     this.db = fs;
   }
-
   private rRef = (rid: string) => doc(this.db, 'restaurants', rid);
   private privRef = (rid: string) => doc(this.db, 'restaurants', rid, 'private', 'data');
   private menuRef = (rid: string) => doc(this.db, 'restaurants', rid, 'public', 'menu');
@@ -54,7 +50,6 @@ export class FirestoreBackend implements Backend {
   private publicTableRef = (rid: string, token: string) => doc(this.db, 'restaurants', rid, 'publicTables', token);
   private slugRef = (slug: string) => doc(this.db, 'slugs', slug);
   private userRef = (uid: string) => doc(this.db, 'users', uid);
-
   // ---------- restaurant profile ----------
   async getRestaurant(id: string) {
     const l = this.live.get(id);
@@ -74,11 +69,9 @@ export class FirestoreBackend implements Backend {
     }
     return restaurant;
   }
-
   async slugExists(slug: string) {
     return (await getDoc(this.slugRef(slug))).exists();
   }
-
   private async backfillPublicViews(restaurant: Restaurant) {
     const [profile, privateData, legacyTables, publicTables] = await Promise.all([
       getDoc(this.publicProfileRef(restaurant.id)),
@@ -91,7 +84,6 @@ export class FirestoreBackend implements Backend {
     const publicTokenIds = new Set(publicTables.docs.map((tableDoc) => tableDoc.id));
     const projectionMissing = data.tables.some((table) => !table.qrToken || !publicTokenIds.has(table.qrToken));
     if (profile.exists() && !tokenMigrationNeeded && !projectionMissing && legacyTables.empty) return;
-
     for (const table of data.tables) {
       if (!/^[a-f0-9]{32}$/i.test(table.qrToken ?? '')) table.qrToken = secureToken();
     }
@@ -110,7 +102,6 @@ export class FirestoreBackend implements Backend {
     }
     await batch.commit();
   }
-
   async saveRestaurant(r: Restaurant) {
     try {
       // Registration bootstraps restaurant + slug + safe public profile before
@@ -147,7 +138,6 @@ export class FirestoreBackend implements Backend {
       throw friendlyError(e);
     }
   }
-
   async deleteRestaurant(id: string) {
     const r = await this.getRestaurant(id);
     const sub = async (name: string) => (await getDocs(collection(this.db, 'restaurants', id, name))).docs.map((d) => d.ref);
@@ -166,18 +156,15 @@ export class FirestoreBackend implements Backend {
       await b.commit();
     }
   }
-
   // ---------- staff users ----------
   async getUser(id: string) {
     const s = await getDoc(this.userRef(id));
     return s.exists() ? ({ passwordHash: '', ...s.data() } as User) : null;
   }
-
   async listUsers(restaurantId: string) {
     const q = query(collection(this.db, 'users'), where('restaurantId', '==', restaurantId));
     return (await getDocs(q)).docs.map((d) => ({ passwordHash: '', ...d.data() }) as User);
   }
-
   async saveUser(u: User) {
     const { passwordHash: _ph, ...profile } = u;
     try {
@@ -187,13 +174,11 @@ export class FirestoreBackend implements Backend {
     }
     this.fire(u.restaurantId);
   }
-
   async deleteUser(id: string) {
     const u = await this.getUser(id);
     await deleteDoc(this.userRef(id)).catch((e) => { throw friendlyError(e); });
     if (u) this.fire(u.restaurantId);
   }
-
   // ---------- operational data ----------
   async getData(restaurantId: string) {
     const l = this.live.get(restaurantId);
@@ -201,11 +186,9 @@ export class FirestoreBackend implements Backend {
     const s = await getDoc(this.privRef(restaurantId));
     return s.exists() ? (s.data() as RestaurantData) : emptyData(0);
   }
-
   async setData(restaurantId: string, data: RestaurantData) {
     await this.mutate(restaurantId, (d) => { Object.assign(d, data); });
   }
-
   async mutate<T>(restaurantId: string, fn: (d: RestaurantData) => T): Promise<T> {
     try {
       return await runTransaction(this.db, async (tx) => {
@@ -216,7 +199,6 @@ export class FirestoreBackend implements Backend {
       throw friendlyError(e);
     }
   }
-
   /** Runs fn on a copy of the data, then writes data + public projections + new bills. */
   private applyInTx<T>(tx: Transaction, rid: string, current: RestaurantData | null, fn: (d: RestaurantData) => T): T {
     const before = current ?? emptyData(0);
@@ -225,10 +207,8 @@ export class FirestoreBackend implements Backend {
     for (const table of d.tables) {
       if (!/^[a-f0-9]{32}$/i.test(table.qrToken ?? '')) table.qrToken = secureToken();
     }
-
     const known = new Set(before.payments.map((p) => p.id));
     for (const p of d.payments) if (!known.has(p.id)) tx.set(doc(this.db, 'restaurants', rid, 'payments', p.id), p);
-
     d.payments = d.payments.slice(0, LIMITS.payments);
     d.kots = d.kots.filter((k, i) => k.status !== 'Served' || i < LIMITS.kots).slice(0, LIMITS.kots * 2);
     d.pointsTx = d.pointsTx.slice(0, LIMITS.pointsTx);
@@ -239,7 +219,6 @@ export class FirestoreBackend implements Backend {
       throw new Error('Restaurant data is near the storage limit. Export guests (Guests → Export CSV) and remove inactive ones.');
     }
     tx.set(this.privRef(rid), d);
-
     const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
     const m1 = publicMenu(d);
     if (!current || !same(publicMenu(before), m1)) tx.set(this.menuRef(rid), m1);
@@ -255,12 +234,10 @@ export class FirestoreBackend implements Backend {
     }
     return result;
   }
-
   // ---------- live updates (cached so repeated reads are free) ----------
   private fire(rid: string) {
     this.live.get(rid)?.listeners.forEach((cb) => cb());
   }
-
   subscribe(restaurantId: string, cb: () => void, onConnectionChange?: (connected: boolean) => void) {
     let l = this.live.get(restaurantId);
     if (!l) {
@@ -315,7 +292,6 @@ export class FirestoreBackend implements Backend {
       if (!e.listeners.size) { e.stop(); this.live.delete(restaurantId); }
     };
   }
-
   // ---------- guest side ----------
   watchPublic(slug: string, tableNumber: number, qrToken: string, cb: (v: PublicView | null) => void) {
     let alive = true;
@@ -347,49 +323,51 @@ export class FirestoreBackend implements Backend {
     })();
     return () => { alive = false; stops.forEach((f) => f()); };
   }
-
   async sendGuestRequest(restaurantId: string, tableNumber: number, qrToken: string, req: GuestRequest) {
     const { type, ...payload } = req;
     try {
       await addDoc(collection(this.db, 'restaurants', restaurantId, 'requests'), {
-        type, tableNumber, qrToken, payload, createdAt: serverTimestamp(),
+        type, tableNumber, qrToken, payload, status: 'pending', attemptCount: 0, createdAt: serverTimestamp(),
       });
     } catch (e) {
       throw friendlyError(e);
     }
   }
-
-  startRequestProcessor(restaurantId: string, onError: (msg: string) => void) {
-    const busy = new Set<string>();
-    const q = query(collection(this.db, 'restaurants', restaurantId, 'requests'), orderBy('createdAt'));
-    const process = async (id: string) => {
-      if (busy.has(id)) return;
-      busy.add(id);
-      const ref = doc(this.db, 'restaurants', restaurantId, 'requests', id);
-      try {
-        await runTransaction(this.db, async (tx) => {
-          const [req, r, priv] = await Promise.all([tx.get(ref), tx.get(this.rRef(restaurantId)), tx.get(this.privRef(restaurantId))]);
-          if (!req.exists() || !r.exists()) return; // already handled by another staff screen
-          const { type, tableNumber, qrToken, payload } = req.data() as {
-            type: GuestRequest['type']; tableNumber: number; qrToken: string; payload: object;
-          };
-          this.applyInTx(tx, restaurantId, priv.exists() ? (priv.data() as RestaurantData) : null, (d) => {
-            const table = d.tables.find((x) => x.number === Number(tableNumber) && x.qrToken === qrToken);
-            if (!table) throw new Error('This table QR is invalid or has been replaced');
-            applyGuestRequest(d, r.data() as Restaurant, Number(tableNumber), { ...payload, type } as GuestRequest);
-          });
-          tx.delete(ref);
-        });
-      } catch (e) {
-        // A request that cannot be applied (e.g. dish went out of stock) is dropped so it does not block the queue.
-        await deleteDoc(ref).catch(() => {});
-        onError(`Guest request skipped: ${friendlyError(e).message}`);
-      } finally {
-        busy.delete(id);
-      }
-    };
-    return onSnapshot(q, (snap) => {
-      snap.docChanges().forEach((c) => { if (c.type === 'added') process(c.doc.id); });
-    }, (e) => onError(`Guest orders unavailable: ${friendlyError(e).message}`));
+  watchFailedGuestRequests(restaurantId: string, cb: (requests: FailedGuestRequest[]) => void) {
+    const requestsQuery = query(
+      collection(this.db, 'restaurants', restaurantId, 'requests'),
+      where('status', '==', 'failed'),
+      orderBy('failedAt', 'desc'),
+      limit(25),
+    );
+    return onSnapshot(requestsQuery, (snapshot) => {
+      cb(snapshot.docs.map((item) => {
+        const data = item.data();
+        const failedAt = data.failedAt;
+        return {
+          id: item.id,
+          type: data.type as GuestRequest['type'],
+          tableNumber: Number(data.tableNumber),
+          attemptCount: Number(data.attemptCount ?? 0),
+          failureCode: String(data.failureCode ?? 'processing_failed'),
+          lastErrorMessage: String(data.lastErrorMessage ?? 'The request could not be processed'),
+          failedAt: failedAt && typeof failedAt.toMillis === 'function' ? failedAt.toMillis() : null,
+        };
+      }));
+    }, (error) => {
+      console.error('Could not load failed guest requests', error);
+      cb([]);
+    });
+  }
+  async retryFailedGuestRequest(restaurantId: string, requestId: string) {
+    try {
+      const functions = getFunctions(getApp(), 'asia-south1');
+      const retry = httpsCallable<{ restaurantId: string; requestId: string }, { accepted: boolean }>(
+        functions, 'retryFailedGuestRequest',
+      );
+      await retry({ restaurantId, requestId });
+    } catch (error) {
+      throw friendlyError(error);
+    }
   }
 }

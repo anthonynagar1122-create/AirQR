@@ -42,8 +42,9 @@ service cloud.firestore {
         && (!('note' in p) || (p.note is string && p.note.size() <= 200));
     }
     function validRequest(d, rid) {
-      return d.keys().hasOnly(['type', 'tableNumber', 'qrToken', 'payload', 'createdAt'])
-        && d.keys().hasAll(['type', 'tableNumber', 'qrToken', 'payload', 'createdAt'])
+      return d.keys().hasOnly(['type', 'tableNumber', 'qrToken', 'payload', 'createdAt', 'status', 'attemptCount'])
+        && d.keys().hasAll(['type', 'tableNumber', 'qrToken', 'payload', 'createdAt', 'status', 'attemptCount'])
+        && d.status == 'pending' && d.attemptCount is int && d.attemptCount == 0
         && d.qrToken is string && d.qrToken.size() == 32
         && exists(qrTablePath(rid, d.qrToken))
         && get(qrTablePath(rid, d.qrToken)).data.number == d.tableNumber
@@ -123,7 +124,8 @@ service cloud.firestore {
 
       match /requests/{requestId} {
         allow create: if validRequest(request.resource.data, rid);
-        allow read, delete: if isStaff(rid);
+        allow read: if isManager(rid);
+        allow delete: if isOwner(rid);
         allow update: if false;
       }
     }

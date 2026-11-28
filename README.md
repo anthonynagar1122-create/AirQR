@@ -98,3 +98,20 @@ npm run dev
 ## Deploy (Vercel)
 
 `vercel.json` is included (Vite build, SPA rewrites). Import the GitHub repo in Vercel, or run `npx vercel --prod`.
+
+
+## Guest request processing (Firebase mode)
+
+Guest QR requests are durable documents under restaurants/{rid}/requests/{id}. The Firebase Functions v2 codebase in functions/ processes requests independently of staff browsers.
+
+Lifecycle:
+- pending → processing → applied in one atomic Firestore transaction.
+- Transient infrastructure errors become retry with exponential backoff.
+- Invalid requests and requests exhausted after eight attempts remain failed for review.
+- A one-minute scheduled recovery worker reclaims due retries and expired processing leases.
+- Owners and managers can view and retry a failed request from Orders & Kitchen; waiters and kitchen staff cannot. Only owners can delete request records.
+
+Before enabling this in a Firebase project, deploy the required Firestore indexes, rules and Functions together:
+firebase deploy --only firestore:rules,firestore:indexes,functions:airqr
+
+The functions use Node.js 22 and deploy in asia-south1. Scheduled recovery requires a Firebase project on the Blaze (pay-as-you-go) plan. The local build does not deploy anything to the configured Firebase project.
