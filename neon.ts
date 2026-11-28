@@ -18,10 +18,6 @@ export default defineConfig({
       source: "./functions/src/index.ts"
     }
   },
-  buckets: {
-    uploads: { access: "private" },
-    "menu-images": { access: "public_read" }
-  },
   triggers: {
     processGuestRequests: {
       type: "schedule",
