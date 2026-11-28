@@ -1,8 +1,6 @@
-import { Link, useNavigate } from 'react-router-dom';
-import { Logo, useAction } from '../components/ui';
+import { Link } from 'react-router-dom';
+import { Logo } from '../components/ui';
 import { useSession } from '../lib/session';
-import { openDemo } from '../services/auth';
-import { demoEnabled } from '../services/firebase';
 
 const FEATURES = [
   ['▦', 'QR table ordering', 'Guests scan the table QR, browse your live menu and order from their seat. Orders go straight to the kitchen as KOTs.'],
@@ -14,13 +12,7 @@ const FEATURES = [
 ];
 
 export default function Landing() {
-  const { user, refresh } = useSession();
-  const nav = useNavigate();
-  const run = useAction();
-  const demo = async () => {
-    const u = await run(openDemo);
-    if (u) { await refresh(); nav('/app/dashboard'); }
-  };
+  const { user } = useSession();
   return (
     <div className="min-h-dvh">
       <header className="max-w-6xl mx-auto px-4 py-4 flex items-center justify-between gap-3">
@@ -49,7 +41,6 @@ export default function Landing() {
           </p>
           <div className="flex flex-wrap gap-2 mt-6">
             <Link to="/register" className="btn-primary text-base px-6 py-3.5">Register your restaurant</Link>
-            {demoEnabled && <button onClick={demo} className="btn-dark text-base px-6 py-3.5">Try the live demo</button>}
           </div>
           <p className="text-xs text-slate-500 mt-3">Accounts are only for registered cafes and restaurants. Guests never need an account — they just scan.</p>
         </div>

@@ -24,22 +24,44 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 export const useSession = () => useContext(SessionCtx);
 
 /** Live restaurant profile + operational data, re-read whenever the backend notifies. */
+export type SyncStatus = 'connecting' | 'synced' | 'offline' | 'local';
+
 export function useRestaurantLive(restaurantId: string | undefined) {
   const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
   const [data, setData] = useState<RestaurantData | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('connecting');
   useEffect(() => {
     if (!restaurantId) return;
     let alive = true;
     const load = async () => {
-      const [r, d] = await Promise.all([db.getRestaurant(restaurantId), db.getData(restaurantId)]);
-      if (alive) { setRestaurant(r); setData(d); }
+      try {
+        const [r, d] = await Promise.all([db.getRestaurant(restaurantId), db.getData(restaurantId)]);
+        if (alive) { setRestaurant(r); setData(d); }
+      } catch {
+        if (alive) setSyncStatus('offline');
+      }
     };
+    const setBrowserNetworkState = () => {
+      if (!navigator.onLine) setSyncStatus('offline');
+      else setSyncStatus('connecting');
+    };
+    setSyncStatus(navigator.onLine ? 'connecting' : 'offline');
     load();
-    const unsub = db.subscribe(restaurantId, load);
+    const unsub = db.subscribe(restaurantId, load, (connected) => {
+      if (alive) setSyncStatus(connected ? 'synced' : 'offline');
+    });
     const tick = setInterval(load, 15000); // keeps "x mins ago" labels fresh
-    return () => { alive = false; unsub(); clearInterval(tick); };
+    window.addEventListener('online', setBrowserNetworkState);
+    window.addEventListener('offline', setBrowserNetworkState);
+    return () => {
+      alive = false;
+      unsub();
+      clearInterval(tick);
+      window.removeEventListener('online', setBrowserNetworkState);
+      window.removeEventListener('offline', setBrowserNetworkState);
+    };
   }, [restaurantId]);
-  return { restaurant, data };
+  return { restaurant, data, syncStatus };
 }
 
 export const ROLE_LABEL: Record<Role, string> = { owner: 'Owner', manager: 'Manager', waiter: 'Waiter', kitchen: 'Kitchen' };

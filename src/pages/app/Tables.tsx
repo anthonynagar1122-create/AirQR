@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import TableModal, { tableUrl } from '../../components/TableModal';
 import { Empty, Modal, PageTitle, QR, STATUS, StatusChip, useAction } from '../../components/ui';
-import { billTotals, inr, time, uid } from '../../lib/format';
+import { billTotals, inr, secureToken, time, uid } from '../../lib/format';
 import type { Table, TableStatus } from '../../lib/types';
 import { useApp } from './ctx';
 
@@ -16,7 +16,7 @@ export default function Tables() {
   const list = data.tables.filter((t) => filter === 'all' || t.status === filter);
   const addTable = () => run(() => mutate((d) => {
     const next = Math.max(0, ...d.tables.map((t) => t.number)) + 1;
-    d.tables.push({ id: uid('t_'), number: next, seats: 4, status: 'free', guestName: '', lines: [] });
+    d.tables.push({ id: uid('t_'), number: next, qrToken: secureToken(), seats: 4, status: 'free', guestName: '', lines: [] });
     return next;
   }), 'Table added');
   const removeLast = () => run(() => mutate((d) => {
@@ -64,7 +64,7 @@ export default function Tables() {
       </div>
 
       <Modal open={printing} onClose={() => setPrinting(false)} wide title="Table QR codes">
-        <p className="text-sm text-slate-500 mb-3">Print and stick one on each table. Guests scan to see the menu, order, call a waiter and pay.</p>
+        <p className="text-sm text-slate-500 mb-3">Each code is bound to one table with a private token. Replace older QR cards; tokenless or previously printed codes will no longer work.</p>
         <button className="btn-primary mb-4" onClick={() => window.print()}>🖨 Print</button>
       </Modal>
       {printing && (
@@ -72,7 +72,7 @@ export default function Tables() {
           {data.tables.map((t) => (
             <div key={t.id} className="border-4 border-slate-900 rounded-3xl p-4 text-center break-inside-avoid">
               <p className="font-black">{r.name}</p>
-              <div className="flex justify-center my-2"><QR value={tableUrl(r.slug, t.number)} size={170} /></div>
+              <div className="flex justify-center my-2"><QR value={tableUrl(r.slug, t.number, t.qrToken)} size={170} /></div>
               <p className="font-black text-2xl">Table {t.number}</p>
               <p className="text-xs">Scan to order & pay</p>
             </div>

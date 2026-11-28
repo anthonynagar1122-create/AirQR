@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import Landing from './pages/Landing';
 import Login from './pages/Login';
 import Register from './pages/Register';
+import InvitePage from './pages/Invite';
 import AppLayout from './pages/app/Layout';
 import Dashboard from './pages/app/Dashboard';
 import Tables from './pages/app/Tables';
@@ -22,6 +23,7 @@ export default function App() {
       <Route path="/" element={<Landing />} />
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
+      <Route path="/invite/:token" element={<InvitePage />} />
       <Route path="/r/:slug/t/:table" element={<TablePage />} />
       <Route path="/app" element={<AppLayout />}>
         <Route index element={<Navigate to="dashboard" replace />} />

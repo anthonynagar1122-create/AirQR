@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { tableUrl } from '../../components/TableModal';
 import { Field, PageTitle, useAction } from '../../components/ui';
 import { slugify } from '../../lib/format';
 import { useSession } from '../../lib/session';
 import type { Restaurant, RestaurantData } from '../../lib/types';
-import { AUTH_MODE, changePassword, logout } from '../../services/auth';
+import { changePassword, logout } from '../../services/auth';
 import { db } from '../../services/db';
 import { useApp } from './ctx';
 
@@ -66,7 +65,7 @@ export default function Settings() {
           <Field label="GSTIN"><input className="input" value={r.gstin} onChange={(e) => set('gstin', e.target.value.toUpperCase())} /></Field>
           <div className="sm:col-span-2">
             <Field label="Guest link name"><input className="input" value={r.slug} onChange={(e) => set('slug', e.target.value)} /></Field>
-            <p className="text-xs text-slate-500 mt-1">Table links look like {tableUrl(slugify(r.slug) || 'your-name', 1)}. Changing this breaks QR codes already printed.</p>
+            <p className="text-xs text-slate-500 mt-1">Each table QR contains a unique private token. Print codes from Tables → Print QR codes. Changing this restaurant link invalidates every printed QR, so reprint all table codes after changing it.</p>
           </div>
         </div>
         <h2 className="font-black text-lg pt-3">Billing & payments</h2>
@@ -100,9 +99,7 @@ export default function Settings() {
 
       <div className="card p-5 mt-4 space-y-3">
         <h2 className="font-black text-lg">Data</h2>
-        <p className="text-sm text-slate-500">{AUTH_MODE === 'firebase'
-          ? `Data is stored in the cloud (Firebase) and synced live across devices. ${data.guests.length} guests, ${data.payments.length} recent bills. Download a backup any time.`
-          : `Data is currently stored in this browser (${data.guests.length} guests, ${data.payments.length} bills). Download a backup regularly until cloud sync (Firebase) is switched on.`}</p>
+        <p className="text-sm text-slate-500">Restaurant data is stored in Neon Postgres and synced across devices. {data.guests.length} guests, {data.payments.length} recent bills. Download a backup any time.</p>
         <div className="flex flex-wrap gap-2">
           <button className="btn-ghost" onClick={exportJson}>⬇ Download backup</button>
           <button className="btn-ghost" onClick={() => file.current?.click()}>⬆ Restore backup</button>

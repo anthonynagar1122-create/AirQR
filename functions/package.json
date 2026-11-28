@@ -1,0 +1,15 @@
+{
+  "name": "airqr-neon-function",
+  "private": true,
+  "type": "module",
+  "main": "index.mjs",
+  "dependencies": {
+    "@neon/functions": "^0.11.0",
+    "@neon/realtime": "^0.2.2",
+    "hono": "^4.13.23",
+    "jose": "^6.2.18",
+    "pg": "^8.23.1",
+    "@aws-sdk/client-s3": "^3.1179.0",
+    "@aws-sdk/s3-request-presigner": "^3.1179.0"
+  }
+}

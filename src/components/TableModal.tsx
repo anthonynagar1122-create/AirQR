@@ -7,7 +7,7 @@ import {
 } from '../services/ops';
 import { Modal, QR, StatusChip, VegDot, useAction, useToast } from './ui';
 
-export const tableUrl = (slug: string, n: number) => `${window.location.origin}/r/${slug}/t/${n}`;
+export const tableUrl = (slug: string, n: number, qrToken: string) => `${window.location.origin}/r/${slug}/t/${n}?k=${encodeURIComponent(qrToken)}`;
 
 export default function TableModal({ table, ctx, onClose }: { table: Table | null; ctx: AppCtx; onClose: () => void }) {
   const run = useAction();
@@ -53,7 +53,7 @@ export default function TableModal({ table, ctx, onClose }: { table: Table | nul
     const { sub, gst, total } = billTotals(t.lines, r.gstPercent);
     return [`${r.name} — Table ${n}`, ...t.lines.map((l) => `${l.qty}× ${l.name}  ${inr(l.price * l.qty)}`),
       `Subtotal ${inr(sub)}`, `GST ${r.gstPercent}% ${inr(gst)}`, `Total ${inr(total)}`,
-      `Pay here: ${tableUrl(r.slug, n)}`].join('\n');
+      `Pay here: ${tableUrl(r.slug, n, t.qrToken)}`].join('\n');
   };
 
   return (
@@ -221,12 +221,12 @@ export default function TableModal({ table, ctx, onClose }: { table: Table | nul
 
       {tab === 'qr' && (
         <div className="text-center">
-          <div className="inline-block border-4 border-slate-900 rounded-3xl p-4"><QR value={tableUrl(r.slug, n)} size={200} /></div>
+          <div className="inline-block border-4 border-slate-900 rounded-3xl p-4"><QR value={tableUrl(r.slug, n, t.qrToken)} size={200} /></div>
           <p className="font-black mt-2">Table {n} • {r.name}</p>
-          <p className="text-xs text-slate-500 break-all">{tableUrl(r.slug, n)}</p>
+          <p className="text-xs text-slate-500 break-all">{tableUrl(r.slug, n, t.qrToken)}</p>
           <div className="flex gap-2 justify-center mt-3">
-            <a href={`/r/${r.slug}/t/${n}`} target="_blank" rel="noreferrer" className="btn-ghost">Open guest view ↗</a>
-            <button className="btn-dark" onClick={() => navigator.clipboard?.writeText(tableUrl(r.slug, n)).then(() => toast('Link copied'))}>Copy link</button>
+            <a href={tableUrl(r.slug, n, t.qrToken)} target="_blank" rel="noreferrer" className="btn-ghost">Open guest view ↗</a>
+            <button className="btn-dark" onClick={() => navigator.clipboard?.writeText(tableUrl(r.slug, n, t.qrToken)).then(() => toast('Link copied'))}>Copy link</button>
           </div>
         </div>
       )}

@@ -1,15 +1,33 @@
-import { useState } from 'react';
-import { Empty, PageTitle } from '../../components/ui';
+import { useEffect, useState } from 'react';
+import { Empty, PageTitle, useAction } from '../../components/ui';
 import { ago, time } from '../../lib/format';
+import type { FailedGuestRequest } from '../../services/guestOps';
 import type { KotStatus } from '../../lib/types';
+import { db } from '../../services/db';
 import { useApp } from './ctx';
 
 const FLOW: KotStatus[] = ['New', 'Preparing', 'Ready', 'Served'];
 const COLOR: Record<KotStatus, string> = { New: 'bg-slate-900 text-white', Preparing: 'bg-amber-400', Ready: 'bg-green-500 text-white', Served: 'bg-slate-200' };
 
 export default function Kitchen() {
-  const { data, mutate, can } = useApp();
+  const { data, mutate, can, user } = useApp();
   const [showServed, setShowServed] = useState(false);
+  const [failedRequests, setFailedRequests] = useState<FailedGuestRequest[]>([]);
+  const run = useAction();
+  const canRecover = can('owner', 'manager');
+
+  useEffect(() => {
+    if (!canRecover) {
+      setFailedRequests([]);
+      return;
+    }
+    return db.watchFailedGuestRequests(user.restaurantId, setFailedRequests);
+  }, [canRecover, user.restaurantId]);
+
+  const retryRequest = (requestId: string) => run(
+    () => db.retryFailedGuestRequest(user.restaurantId, requestId),
+    'Request queued for retry',
+  );
   const kots = data.kots.filter((k) => showServed || k.status !== 'Served').slice(0, 80);
   const move = (id: string, status: KotStatus) => mutate((d) => { const k = d.kots.find((x) => x.id === id); if (k) k.status = status; });
 
@@ -17,6 +35,32 @@ export default function Kitchen() {
     <div>
       <PageTitle title="Orders &" accent="Kitchen" sub="Every order from staff or a guest's phone lands here as a KOT."
         actions={<button className="btn-ghost" onClick={() => setShowServed((v) => !v)}>{showServed ? 'Hide served' : 'Show served'}</button>} />
+
+      {canRecover && failedRequests.length > 0 && (
+        <section className="card p-4 mb-4 border border-red-200" aria-label="Failed guest requests">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <p className="font-black text-red-700">Guest requests needing attention</p>
+              <p className="text-xs text-slate-500">These requests were retained instead of being discarded. Review the reason before retrying.</p>
+            </div>
+            <span className="chip bg-red-100 text-red-700">{failedRequests.length} failed</span>
+          </div>
+          <div className="space-y-2 mt-3">
+            {failedRequests.map((request) => (
+              <div key={request.id} className="rounded-2xl bg-slate-50 p-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className="font-bold text-sm">Table {request.tableNumber} · {request.type} · {request.attemptCount} attempts</p>
+                  <p className="text-xs text-red-700 mt-1">{request.lastErrorMessage}</p>
+                  <p className="text-[11px] text-slate-400 mt-1">Reference: {request.id}</p>
+                </div>
+                <button className="btn-dark py-2 px-3 text-xs shrink-0" onClick={() => retryRequest(request.id)}>
+                  Retry request
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {can('owner', 'manager', 'waiter') && data.waiterCalls.length > 0 && (
         <div className="bg-amber-50 border border-amber-200 rounded-3xl p-4 mb-4">

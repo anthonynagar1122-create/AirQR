@@ -4,7 +4,7 @@
  * them inside `db.mutate()` — locally as a read/modify/write, and with
  * Firestore later as a transaction — so business rules live in one place.
  */
-import { billTotals, mergeLines, normalizePhone, uid } from '../lib/format';
+import { billTotals, mergeLines, normalizePhone, secureToken, uid } from '../lib/format';
 import type {
   Guest, Kot, LoyaltyRules, OrderLine, Payment, PaymentMode, Restaurant, RestaurantData, Table,
 } from '../lib/types';
@@ -110,13 +110,13 @@ export interface SettleInput {
   staffName: string;
 }
 
-export function computeBill(t: Table, r: Restaurant, guest: Guest | undefined, pointsRedeemed: number, tip: number) {
+export function computeBill(t: Pick<Table, 'lines'>, r: Pick<Restaurant, 'gstPercent'> & Partial<Pick<Restaurant, 'loyalty'>>, guest: Guest | undefined, pointsRedeemed: number, tip: number) {
   const { sub, gst, total } = billTotals(t.lines, r.gstPercent);
-  const maxPts = guest ? maxRedeemablePoints(guest.points, total, r.loyalty) : 0;
+  const maxPts = guest && r.loyalty ? maxRedeemablePoints(guest.points, total, r.loyalty) : 0;
   const pts = Math.min(Math.max(0, pointsRedeemed), maxPts);
-  const discount = pointsToRupees(pts, r.loyalty);
+  const discount = guest && r.loyalty ? pointsToRupees(pts, r.loyalty) : 0;
   const payable = Math.max(0, total - discount + Math.max(0, Math.round(tip)));
-  const earned = guest && r.loyalty.enabled ? Math.floor((total - discount) * r.loyalty.pointsPerRupee) : 0;
+  const earned = guest && r.loyalty?.enabled ? Math.floor((total - discount) * r.loyalty.pointsPerRupee) : 0;
   return { sub, gst, total, maxPts, pointsRedeemed: pts, discount, tip: Math.max(0, Math.round(tip)), payable, earned };
 }
 
@@ -178,7 +178,7 @@ export function callWaiter(d: RestaurantData, tableNumber: number, message: stri
 export function emptyData(tableCount = 6): RestaurantData {
   return {
     tables: Array.from({ length: tableCount }, (_, i) => ({
-      id: uid('t_'), number: i + 1, seats: 4, status: 'free' as const, guestName: '', lines: [],
+      id: uid('t_'), number: i + 1, qrToken: secureToken(), seats: 4, status: 'free' as const, guestName: '', lines: [],
     })),
     menu: [], categories: [], guests: [], kots: [], payments: [], pointsTx: [], waiterCalls: [],
     campaigns: [], feedback: [], counters: { kot: 100, bill: 1000 },

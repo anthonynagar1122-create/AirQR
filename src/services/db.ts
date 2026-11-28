@@ -8,14 +8,14 @@
  * and Firebase Auth, then change the `db` export at the bottom of this file.
  */
 import type { Restaurant, RestaurantData, User } from '../lib/types';
-import { firebaseEnabled } from './firebase';
-import { FirestoreBackend } from './db.firestore';
-import { applyGuestRequest, publicMenu, publicTable, type GuestRequest, type PublicView } from './guestOps';
+import { NeonBackend } from './db.neon';
+import { applyGuestRequest, publicMenu, publicRestaurant, publicTable, type FailedGuestRequest, type GuestRequest, type PublicView } from './guestOps';
 import { emptyData } from './ops';
+import { secureToken } from '../lib/format';
 
 export interface Backend {
   getRestaurant(id: string): Promise<Restaurant | null>;
-  getRestaurantBySlug(slug: string): Promise<Restaurant | null>;
+  slugExists(slug: string): Promise<boolean>;
   saveRestaurant(r: Restaurant): Promise<void>;
   deleteRestaurant(id: string): Promise<void>;
   getUser(id: string): Promise<User | null>;
@@ -27,14 +27,14 @@ export interface Backend {
   /** Atomically read-modify-write the restaurant's operational data. */
   mutate<T>(restaurantId: string, fn: (d: RestaurantData) => T): Promise<T>;
   /** Live updates for a restaurant's data and profile. Returns unsubscribe. */
-  subscribe(restaurantId: string, cb: () => void): () => void;
+  subscribe(restaurantId: string, cb: () => void, onConnectionChange?: (connected: boolean) => void): () => void;
 
   /** Guest side: live public view (restaurant, in-stock menu, one table). `null` = not found. */
-  watchPublic(slug: string, tableNumber: number, cb: (v: PublicView | null) => void): () => void;
-  /** Guest side: submit an order / waiter call / join / bill / paid / feedback request. */
-  sendGuestRequest(restaurantId: string, tableNumber: number, req: GuestRequest): Promise<void>;
-  /** Staff side: apply queued guest requests while a staff screen is open. Returns stop(). */
-  startRequestProcessor(restaurantId: string, onError: (msg: string) => void): () => void;
+  watchPublic(slug: string, tableNumber: number, qrToken: string, cb: (v: PublicView | null) => void): () => void;
+  /** Guest side: submit an order, waiter call, bill, payment notification or feedback request. */
+  sendGuestRequest(restaurantId: string, slug: string, tableNumber: number, qrToken: string, req: GuestRequest): Promise<void>;
+  watchFailedGuestRequests(restaurantId: string, cb: (requests: FailedGuestRequest[]) => void): () => void;
+  retryFailedGuestRequest(restaurantId: string, requestId: string): Promise<void>;
 }
 
 const K = {
@@ -82,8 +82,8 @@ export class LocalBackend implements Backend {
   async getRestaurant(id: string) {
     return read<Restaurant[]>(K.restaurants, []).find((r) => r.id === id) ?? null;
   }
-  async getRestaurantBySlug(slug: string) {
-    return read<Restaurant[]>(K.restaurants, []).find((r) => r.slug === slug) ?? null;
+  async slugExists(slug: string) {
+    return read<Restaurant[]>(K.restaurants, []).some((r) => r.slug === slug);
   }
   async saveRestaurant(r: Restaurant) {
     const all = read<Restaurant[]>(K.restaurants, []).filter((x) => x.id !== r.id);
@@ -119,35 +119,48 @@ export class LocalBackend implements Backend {
     if (u) this.notify(u.restaurantId);
   }
   async getData(restaurantId: string) {
-    return read<RestaurantData>(K.data(restaurantId), emptyData());
+    const data = read<RestaurantData>(K.data(restaurantId), emptyData());
+    let migrated = false;
+    for (const table of data.tables) {
+      if (!table.qrToken || !/^[a-f0-9]{32}$/i.test(table.qrToken)) {
+        table.qrToken = secureToken();
+        migrated = true;
+      }
+    }
+    if (migrated) this.write(K.data(restaurantId), data);
+    return data;
   }
   async setData(restaurantId: string, data: RestaurantData) {
+    for (const table of data.tables) if (!/^[a-f0-9]{32}$/i.test(table.qrToken ?? '')) table.qrToken = secureToken();
     this.write(K.data(restaurantId), data);
     this.notify(restaurantId);
   }
   async mutate<T>(restaurantId: string, fn: (d: RestaurantData) => T) {
-    const d = read<RestaurantData>(K.data(restaurantId), emptyData());
+    const d = await this.getData(restaurantId);
     const result = fn(d);
+    for (const table of d.tables) if (!/^[a-f0-9]{32}$/i.test(table.qrToken ?? '')) table.qrToken = secureToken();
     this.write(K.data(restaurantId), d);
     this.notify(restaurantId);
     return result;
   }
-  subscribe(restaurantId: string, cb: () => void) {
+  subscribe(restaurantId: string, cb: () => void, onConnectionChange?: (connected: boolean) => void) {
     if (!this.listeners.has(restaurantId)) this.listeners.set(restaurantId, new Set());
     this.listeners.get(restaurantId)!.add(cb);
+    onConnectionChange?.(true);
     return () => { this.listeners.get(restaurantId)?.delete(cb); };
   }
 
-  watchPublic(slug: string, tableNumber: number, cb: (v: PublicView | null) => void) {
+  watchPublic(slug: string, tableNumber: number, qrToken: string, cb: (v: PublicView | null) => void) {
     let unsub = () => {};
     let alive = true;
     (async () => {
-      const r = await this.getRestaurantBySlug(slug);
+      const r = read<Restaurant[]>(K.restaurants, []).find((x) => x.slug === slug) ?? null;
       if (!alive) return;
       if (!r) return cb(null);
       const load = async () => {
         const [rr, d] = await Promise.all([this.getRestaurant(r.id), this.getData(r.id)]);
-        if (alive && rr) cb({ restaurant: rr, ...publicMenu(d), table: publicTable(d, tableNumber) });
+        const authorizedTable = d.tables.find((table) => table.number === tableNumber && table.qrToken === qrToken);
+        if (alive && rr) cb({ restaurant: publicRestaurant(rr), ...publicMenu(d), table: authorizedTable ? publicTable(d, tableNumber) : null });
       };
       await load();
       unsub = this.subscribe(r.id, load);
@@ -155,16 +168,26 @@ export class LocalBackend implements Backend {
     return () => { alive = false; unsub(); };
   }
 
-  async sendGuestRequest(restaurantId: string, tableNumber: number, req: GuestRequest) {
+  async sendGuestRequest(restaurantId: string, _slug: string, tableNumber: number, qrToken: string, req: GuestRequest) {
     const r = await this.getRestaurant(restaurantId);
     if (!r) throw new Error('Restaurant not found');
-    await this.mutate(restaurantId, (d) => { applyGuestRequest(d, r, tableNumber, req); });
+    await this.mutate(restaurantId, (d) => {
+      const table = d.tables.find((x) => x.number === tableNumber && x.qrToken === qrToken);
+      if (!table) throw new Error('This table QR is invalid or has been replaced. Ask staff for the current QR code.');
+      applyGuestRequest(d, r, tableNumber, req);
+    });
   }
 
-  startRequestProcessor() {
-    return () => {}; // local requests are applied immediately
+  watchFailedGuestRequests(_restaurantId: string, cb: (requests: FailedGuestRequest[]) => void) {
+    cb([]);
+    return () => {};
   }
+
+  async retryFailedGuestRequest() {
+    throw new Error('Failed guest request recovery is available in Firebase mode only');
+  }
+
 }
 
 export const localBackend = new LocalBackend();
-export const db: Backend = firebaseEnabled ? new FirestoreBackend() : localBackend;
+export const db = new NeonBackend();

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Field, Modal, PageTitle, useAction } from '../../components/ui';
 import { ROLE_LABEL } from '../../lib/session';
 import type { Role, User } from '../../lib/types';
-import { AUTH_MODE, createStaff, resetStaffPassword } from '../../services/auth';
+import { createStaff, resetStaffPassword } from '../../services/auth';
 import { db } from '../../services/db';
 import { useApp } from './ctx';
 
@@ -17,7 +17,8 @@ export default function Staff() {
   const run = useAction();
   const [users, setUsers] = useState<User[]>([]);
   const [adding, setAdding] = useState(false);
-  const [f, setF] = useState({ name: '', email: '', phone: '', role: 'waiter' as Role, password: '' });
+  const [f, setF] = useState({ name: '', email: '', phone: '', role: 'waiter' as Role });
+  const [inviteUrl, setInviteUrl] = useState('');
 
   const load = () => db.listUsers(restaurant.id).then((u) => setUsers(u.sort((a, b) => a.createdAt - b.createdAt)));
   useEffect(() => { load(); return db.subscribe(restaurant.id, load); }, [restaurant.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -40,13 +41,10 @@ export default function Staff() {
                   {(['manager', 'waiter', 'kitchen'] as const).map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
                 </select>
                 <button className="btn-ghost py-1.5 px-3 text-xs" onClick={() => {
-                  if (AUTH_MODE === 'firebase') {
-                    if (confirm(`Email a password reset link to ${u.email}?`)) run(() => resetStaffPassword(u.id), `Reset link sent to ${u.email}`);
-                    return;
+                  if (confirm('Email a password reset link to ' + u.email + '?')) {
+                    run(() => resetStaffPassword(u.id), 'Reset email sent to ' + u.email);
                   }
-                  const p = prompt(`New password for ${u.name} (min 8 characters)`);
-                  if (p) run(() => resetStaffPassword(u.id, p), 'Password reset ✓');
-                }}>{AUTH_MODE === 'firebase' ? 'Send reset email' : 'Reset password'}</button>
+                }}>Send reset email</button>
                 <button className="btn-ghost py-1.5 px-3 text-xs" onClick={() => run(() => db.saveUser({ ...u, active: !u.active }), u.active ? 'Login disabled' : 'Login enabled')}>{u.active ? 'Disable' : 'Enable'}</button>
                 <button className="btn py-1.5 px-3 text-xs bg-red-50 text-red-600" onClick={() => confirm(`Remove ${u.name}'s access to ${restaurant.name}?`) && run(() => db.deleteUser(u.id), 'Staff removed')}>Remove</button>
               </div>
@@ -55,7 +53,7 @@ export default function Staff() {
         ))}
       </div>
 
-      <Modal open={adding} onClose={() => setAdding(false)} title="Add staff login">
+      <Modal open={adding} onClose={() => { setAdding(false); setInviteUrl(''); }} title="Invite staff member">
         <div className="space-y-3">
           <Field label="Name"><input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
           <Field label="Email (used to log in)"><input className="input" type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></Field>
@@ -65,12 +63,19 @@ export default function Staff() {
               {(['manager', 'waiter', 'kitchen'] as const).map((r) => <option key={r} value={r}>{ROLE_LABEL[r]} — {ROLE_HELP[r]}</option>)}
             </select>
           </Field>
-          <Field label="Temporary password (min 8)"><input className="input" type="text" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></Field>
+          <p className="text-xs text-slate-500">AirQR creates a secure invitation link. The staff member signs in with Neon Auth and sets their own password.</p>
           <button className="btn-primary w-full" onClick={async () => {
-            const u = await run(() => createStaff(restaurant.id, f), 'Staff login created ✓');
-            if (u) { setAdding(false); setF({ name: '', email: '', phone: '', role: 'waiter', password: '' }); }
-          }}>Create login</button>
-          <p className="text-xs text-slate-500">Share the email and password with your staff member. They log in at {window.location.origin}/login.</p>
+            const invite = await run(() => createStaff(restaurant.id, f), 'Invitation created ✓');
+            if (invite) {
+              setInviteUrl(invite.inviteUrl);
+              setF({ name: '', email: '', phone: '', role: 'waiter' });
+            }
+          }}>Create invitation</button>
+          {inviteUrl && <div className="rounded-2xl bg-green-50 border border-green-200 p-3">
+            <p className="font-black text-sm">Invitation link ready</p>
+            <p className="text-xs break-all mt-1">{inviteUrl}</p>
+            <button className="btn-dark w-full mt-2" onClick={() => navigator.clipboard.writeText(inviteUrl)}>Copy invitation link</button>
+          </div>}
         </div>
       </Modal>
     </div>

@@ -8,3 +8,10 @@ firebase-debug.log
 firestore-debug.log
 .firebase
 *.tsbuildinfo
+test-results
+playwright-report
+
+functions/lib
+.neon
+functions/dist
+functions/node_modules

@@ -8,25 +8,44 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -b",
-    "emulators": "firebase emulators:start --only auth,firestore --project demo-airqr",
-    "deploy:rules": "firebase deploy --only firestore"
+    "test:e2e": "node scripts/run-e2e.mjs",
+    "test:e2e:spec": "playwright test --workers=1",
+    "test:unit": "vitest run tests/unit",
+    "functions:build": "npx esbuild functions/src/index.ts --bundle --platform=node --target=node24 --format=esm --banner:js=\"import{createRequire as ___cr}from'module';import{fileURLToPath as ___f}from'url';import{dirname as ___d}from'path';const require=___cr(import.meta.url);const __filename=___f(import.meta.url);const __dirname=___d(__filename);\" --outfile=functions/dist/index.mjs",
+    "functions:lint": "npx tsc --noEmit --pretty false -p functions/tsconfig.json",
+    "test:r2:presign": "node functions/scripts/test-r2-presigning.mjs"
   },
   "dependencies": {
-    "firebase": "^11.10.0",
+    "@aws-sdk/client-s3": "^3.1179.0",
+    "@aws-sdk/s3-request-presigner": "^3.1179.0",
+    "@neon/auth": "^0.8.2",
+    "@neon/config": "^1.14.8",
+    "@neon/env": "^2.1.11",
+    "@neon/functions": "^0.11.0",
+    "@neon/realtime": "^0.2.2",
+    "hono": "^4.13.23",
+    "jose": "^6.2.18",
+    "pg": "^8.23.1",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.28.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/pg": "^8.23.1",
     "@types/qrcode": "^1.5.5",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
+    "esbuild": "^0.28.2",
+    "jsqr": "^1.4.0",
+    "pngjs": "^7.0.0",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",
     "typescript": "~5.6.3",
-    "vite": "^6.0.3"
+    "vite": "^6.0.3",
+    "vitest": "^4.1.12"
   }
 }
