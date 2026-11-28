@@ -12,3 +12,6 @@ test-results
 playwright-report
 
 functions/lib
+.neon
+functions/dist
+functions/node_modules

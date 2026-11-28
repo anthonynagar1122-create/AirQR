@@ -3,35 +3,67 @@ import { Empty, Field, Modal, PageTitle, VegDot, useAction } from '../../compone
 import { inr, uid } from '../../lib/format';
 import type { MenuItem } from '../../lib/types';
 import { useApp } from './ctx';
+import { uploadMenuImage } from '../../services/r2-storage';
 
 const blank = (category: string): MenuItem => ({ id: '', name: '', description: '', price: 100, category, veg: true, inStock: true, emoji: '🍽️', popular: false });
 
 export default function Menu() {
-  const { data, mutate } = useApp();
+  const { data, mutate, user } = useApp();
   const run = useAction();
   const [editing, setEditing] = useState<MenuItem | null>(null);
   const [cat, setCat] = useState('All');
   const [newCat, setNewCat] = useState('');
+  const [imageFile, setImageFile] = useState<File | null>(null);
   const cats = data.categories.length ? data.categories : [...new Set(data.menu.map((m) => m.category))];
   const items = data.menu.filter((m) => cat === 'All' || m.category === cat);
 
   const save = async () => {
     if (!editing) return;
-    const ok = await run(() => mutate((d) => {
-      if (!editing.name.trim()) throw new Error('Dish name is required');
-      if (!(editing.price > 0)) throw new Error('Price must be more than ₹0');
-      const item = { ...editing, name: editing.name.trim(), category: editing.category || 'Other' };
-      if (!d.categories.includes(item.category)) d.categories.push(item.category);
-      if (item.id) d.menu = d.menu.map((m) => (m.id === item.id ? item : m));
-      else d.menu.push({ ...item, id: uid('m_') });
-    }), 'Menu saved ✓');
-    if (ok !== undefined) setEditing(null);
+    if (!editing.name.trim()) {
+      await run(async () => { throw new Error('Dish name is required'); });
+      return;
+    }
+    if (!(editing.price > 0)) {
+      await run(async () => { throw new Error('Price must be more than ₹0'); });
+      return;
+    }
+    const itemId = editing.id || uid('m_');
+    const item = {
+      ...editing,
+      id: itemId,
+      name: editing.name.trim(),
+      category: editing.category || 'Other',
+    };
+    const file = imageFile;
+    const ok = await run(async () => {
+      // Persist the dish before requesting an upload URL. The API independently
+      // verifies that the authenticated user manages this restaurant and item.
+      await mutate((d) => {
+        if (!d.categories.includes(item.category)) d.categories.push(item.category);
+        const index = d.menu.findIndex((m) => m.id === itemId);
+        if (index >= 0) d.menu[index] = item;
+        else d.menu.push(item);
+      });
+      setEditing(item);
+      if (file) {
+        const imageKey = await uploadMenuImage(user.restaurantId, itemId, file);
+        await mutate((d) => {
+          const target = d.menu.find((m) => m.id === itemId);
+          if (!target) throw new Error('Menu item disappeared before its image was attached');
+          target.imageKey = imageKey;
+        });
+        setEditing((current) => current ? { ...current, imageKey } : current);
+        setImageFile(null);
+      }
+      return true;
+    }, file ? 'Menu and photo saved ✓' : 'Menu saved ✓');
+    if (ok) setEditing(null);
   };
 
   return (
     <div>
       <PageTitle title="Menu" sub="Out-of-stock dishes are hidden from guests instantly."
-        actions={<button className="btn-primary" onClick={() => setEditing(blank(cat === 'All' ? cats[0] ?? 'Other' : cat))}>+ Add dish</button>} />
+        actions={<button className="btn-primary" onClick={() => { setImageFile(null); setEditing(blank(cat === 'All' ? cats[0] ?? 'Other' : cat)); }}>+ Add dish</button>} />
       <div className="flex flex-wrap gap-2 items-center mb-4">
         {['All', ...cats].map((c) => (
           <button key={c} onClick={() => setCat(c)} className={`px-3 py-2 rounded-full text-xs font-black border ${cat === c ? 'bg-slate-900 text-white border-slate-900' : 'bg-white'}`}>
@@ -51,11 +83,11 @@ export default function Menu() {
           <button className="text-xs font-black text-red-600" onClick={() => run(() => mutate((d) => { d.categories = d.categories.filter((c) => c !== cat); }), 'Category removed').then(() => setCat('All'))}>Delete empty category</button>
         )}
       </div>
-      {!items.length ? <Empty icon="📋" title="No dishes yet" action={<button className="btn-primary" onClick={() => setEditing(blank(cats[0] ?? 'Other'))}>Add your first dish</button>} /> : (
+      {!items.length ? <Empty icon="📋" title="No dishes yet" action={<button className="btn-primary" onClick={() => { setImageFile(null); setEditing(blank(cats[0] ?? 'Other')); }}>Add your first dish</button>} /> : (
         <div className="space-y-2">
           {items.map((m) => (
             <div key={m.id} className="card p-4 flex justify-between items-center gap-3">
-              <button className="text-left min-w-0" onClick={() => setEditing(m)}>
+              <button className="text-left min-w-0" onClick={() => { setImageFile(null); setEditing(m); }}>
                 <p className="font-black truncate"><VegDot veg={m.veg} /> {m.emoji} {m.name} {m.popular && <span className="chip bg-orange-100 text-brand">Bestseller</span>} <span className="text-xs text-slate-400 font-bold">{m.category}</span></p>
                 {m.description && <p className="text-xs text-slate-500 truncate">{m.description}</p>}
                 <p className="font-black text-brand">{inr(m.price)}</p>
@@ -77,6 +109,17 @@ export default function Menu() {
               <Field label="Name"><input className="input" value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} autoFocus /></Field>
             </div>
             <Field label="Description"><input className="input" value={editing.description} onChange={(e) => setEditing({ ...editing, description: e.target.value })} /></Field>
+            <Field label="Dish photo (JPEG, PNG or WebP · max 10 MB)">
+              <input
+                className="input"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={(e) => setImageFile(e.target.files?.[0] ?? null)}
+              />
+              <p className="text-xs text-slate-500 mt-1">
+                {imageFile ? imageFile.name : editing.imageKey ? 'A private R2 photo is attached. Choose a new file to replace it.' : 'Optional. Uploaded to your private Cloudflare R2 bucket.'}
+              </p>
+            </Field>
             <div className="grid grid-cols-2 gap-2">
               <Field label="Price (₹)"><input className="input" type="number" min={1} value={editing.price} onChange={(e) => setEditing({ ...editing, price: Number(e.target.value) })} /></Field>
               <Field label="Category">

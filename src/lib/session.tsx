@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { AUTH_MODE, currentUser } from '../services/auth';
+import { currentUser } from '../services/auth';
 import { db } from '../services/db';
 import type { Restaurant, RestaurantData, Role, SessionUser } from './types';
 
@@ -29,7 +29,7 @@ export type SyncStatus = 'connecting' | 'synced' | 'offline' | 'local';
 export function useRestaurantLive(restaurantId: string | undefined) {
   const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
   const [data, setData] = useState<RestaurantData | null>(null);
-  const [syncStatus, setSyncStatus] = useState<SyncStatus>(AUTH_MODE === 'local' ? 'local' : 'connecting');
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('connecting');
   useEffect(() => {
     if (!restaurantId) return;
     let alive = true;
@@ -38,18 +38,17 @@ export function useRestaurantLive(restaurantId: string | undefined) {
         const [r, d] = await Promise.all([db.getRestaurant(restaurantId), db.getData(restaurantId)]);
         if (alive) { setRestaurant(r); setData(d); }
       } catch {
-        if (alive && AUTH_MODE !== 'local') setSyncStatus('offline');
+        if (alive) setSyncStatus('offline');
       }
     };
     const setBrowserNetworkState = () => {
       if (!navigator.onLine) setSyncStatus('offline');
-      else if (AUTH_MODE !== 'local') setSyncStatus('connecting');
+      else setSyncStatus('connecting');
     };
-    if (AUTH_MODE === 'local') setSyncStatus('local');
-    else setSyncStatus(navigator.onLine ? 'connecting' : 'offline');
+    setSyncStatus(navigator.onLine ? 'connecting' : 'offline');
     load();
     const unsub = db.subscribe(restaurantId, load, (connected) => {
-      if (alive && AUTH_MODE !== 'local') setSyncStatus(connected ? 'synced' : 'offline');
+      if (alive) setSyncStatus(connected ? 'synced' : 'offline');
     });
     const tick = setInterval(load, 15000); // keeps "x mins ago" labels fresh
     window.addEventListener('online', setBrowserNetworkState);

@@ -1,117 +1,83 @@
-# AirQR — Complete Restaurant OS
+# AirQR — Restaurant OS
 
-QR table ordering, kitchen tickets (KOT), live billing with GST, UPI payments, loyalty points,
-guest CRM, WhatsApp win-back campaigns and reports. Built for Indian cafes and restaurants.
+AirQR provides QR table ordering, kitchen tickets (KOT), live billing, UPI payment reporting, guest CRM, loyalty, staff roles and restaurant reports for Indian cafes and restaurants.
 
-Only **registered restaurants/cafes** get accounts. An owner registers the business and then creates
-logins for their own staff. Guests never sign up; they scan the QR code on the table.
+## Stack
+
+- Frontend: React, TypeScript, Vite, React Router and Tailwind CSS.
+- Authentication: Neon Auth.
+- Application API: Neon Function airqr (Hono, Node.js 24).
+- Operational data: Neon PostgreSQL (neondb), through role-checked API routes and optimistic version checks.
+- Live updates: Neon Realtime sealed queries.
+- File storage: private Cloudflare R2 bucket airqr; Neon stores file metadata in public.airqr_files.
+- Hosting: Vercel for the web app; Neon for the API and database.
 
 ## Run locally
 
-```bash
-npm install
-npm run dev        # http://localhost:5173
-npm run build      # type-check + production build into dist/
-```
+Install dependencies with npm install, then run npm run dev. The local web app uses http://localhost:5173.
+Run npm run build for the TypeScript and Vite production build. Run npm run test:unit for privacy, request-policy and R2 file-policy tests.
 
-Click **Try the live demo** on the home page for a pre-filled restaurant
-(`demo@udupisagar.in` / `demo1234`; staff demo logins such as `kitchen@udupisagar.in` use the same password).
+The app uses the Neon project linked in .neon and configured in neon.ts. Public Vite values may be set as VITE_NEON_AUTH_URL, VITE_NEON_API_URL and VITE_NEON_REALTIME_URL; current project endpoints are provided as defaults in src/services/neon-client.ts. Never put database passwords, Neon management keys or R2 secret credentials in VITE_* variables.
 
-## What's inside
+## Product areas
 
-| Area | Who sees it | What it does |
+| Area | Access | Features |
 |---|---|---|
-| Register / Login | Public | Business registration (owner account), email + password login |
-| Dashboard | Owner, Manager, Waiter | Today's sales, live tables, lapsed guests, waiter calls, recent payments |
-| Tables | Owner, Manager, Waiter | Table status, running bill, add items → KOT, link guest, repeat usual, settle (UPI/Cash/Card, points, tip), verify guest UPI payments, print QR codes |
-| Orders & Kitchen | All roles | KOT board (New → Preparing → Ready → Served), waiter call queue |
-| Guests | Owner, Manager, Waiter | CRM with tiers (New/Regular/VIP), lapsed and birthday filters, notes, visit and points history, CSV export |
-| Menu | Owner, Manager | Dishes, categories, veg flag, bestseller, stock on/off (hidden from guests instantly) |
-| Loyalty | Owner, Manager | Rules, points liability, redeem/grant, transactions |
-| Campaigns | Owner, Manager | Audiences (lapsed, VIP, birthday…), templates, one-tap WhatsApp send per guest, history |
-| Reports | Owner, Manager | Sales by day, payment modes, top dishes, GST, tips, staff performance, guest ratings, CSV export |
-| Staff | Owner | Create manager/waiter/kitchen logins, change role, reset password, disable |
-| Settings | Owner | Profile, guest link, UPI ID, GST %, Google review link, loyalty rules, backup/restore, delete account |
-| Guest page `/r/:slug/t/:table` | Anyone with the QR | Menu, order from seat, call waiter, live bill, tip, UPI intent, rating → Google review or private feedback. Loyalty enrollment/redemption from the public QR is disabled until phone verification is implemented. |
+| Register / Login | Public | Restaurant owner registration and Neon Auth login |
+| Dashboard | Owner, manager, waiter | Daily sales, live tables, waiter calls and recent payments |
+| Tables | Owner, manager, waiter | Table states, bills, KOT, settlement and tokenized QR printing |
+| Orders & Kitchen | All staff roles | KOT lifecycle and waiter calls |
+| Guests | Owner, manager, waiter | CRM, visit history, loyalty, filters and CSV export |
+| Menu | Owner, manager | Dishes, categories, availability and photos stored in private R2 |
+| Loyalty | Owner, manager | Rules, points liability, grants, redemptions and transactions |
+| Campaigns | Owner, manager | Customer segments and WhatsApp message preparation |
+| Reports | Owner, manager | Sales, payment methods, taxes, staff and guest feedback |
+| Staff | Owner | Role and account management |
+| Settings | Owner | Restaurant profile, UPI, GST rate, review link, loyalty and account controls |
+| Guest QR page | Anyone with a valid table QR | Menu, order, waiter call, bill, UPI intent and feedback |
 
-## Architecture
+## Architecture and security
 
-```
-src/
-  lib/types.ts         data model (Restaurant, User, Table, MenuItem, Guest, Kot, Payment …)
-  services/ops.ts      all business rules as pure functions (billing, points, KOT, settlement)
-  services/db.ts       Backend interface + LocalBackend (localStorage + BroadcastChannel)
-  services/auth.ts     registration, login, staff accounts, demo
-  pages/app/*          staff app (role-gated)
-  pages/customer/*     guest QR page
-```
+The browser never reads private Postgres data directly. The Neon Function authenticates Neon Auth JWTs, checks active restaurant membership and role, validates requests and writes application state. Guest QR endpoints expose only allow-listed restaurant, menu and table projections. Table QR links include a cryptographically random per-table token; predictable legacy table-number paths are not public.
 
-### Storage modes
+Guest requests are stored with durable status and processed by the Neon API. The operational data change and applied request status are committed together. Failed requests are retained for owner/manager review and retry. A one-minute Neon scheduled trigger recovers due requests and expired processing leases.
 
-| Mode | When | Notes |
-|---|---|---|
-| **Firebase** | `VITE_FIREBASE_API_KEY` + `VITE_FIREBASE_PROJECT_ID` are set | Firebase Auth logins, Cloud Firestore data, live sync across all devices |
-| **Local preview** | No Firebase env vars | Data in the browser's localStorage; guest QR links only work on the same device |
+## Cloudflare R2 — private file storage
 
-#### Firestore layout (`src/services/db.firestore.ts`)
+AirQR uses the Cloudflare R2 bucket airqr. Public Access must remain disabled. Neon Postgres stores file metadata (restaurant, uploader, purpose, object key, MIME type, byte size, status and expiry); file bytes are stored only in R2.
 
-```
-restaurants/{rid}                  full profile (staff-only; includes owner metadata)
-restaurants/{rid}/private/data     tables, menu, guests (CRM), KOTs, recent bills — staff only
-restaurants/{rid}/public/profile   allow-listed business details — public
-restaurants/{rid}/public/menu      in-stock menu — public
-restaurants/{rid}/publicTables/{token}  token-bound table status + order lines — public get only (128-bit random token; no guest identity or payment metadata)
-restaurants/{rid}/tables/{n}       legacy predictable table paths — staff-only and removed during owner migration
-restaurants/{rid}/requests/{id}    token-bound guest requests (order, waiter call, bill, paid, feedback) — public create only
-restaurants/{rid}/payments/{id}    full bill history — staff
-slugs/{slug}                       guest link → restaurant
-users/{uid}                        staff profile: restaurantId, role, active
-```
+### Upload flow
 
-Guests never read private data. Their requests are validated (server-side prices, stock, limits) and applied
-by the staff app that's open in the restaurant (dashboard, tables or kitchen screen). **Keep at least one staff
-screen open during service** so guest orders flow in. These rules are in `firestore.rules`.
+1. An owner or manager selects a menu photo in Menu.
+2. The browser asks the authenticated Neon Function for an upload URL.
+3. The Function verifies restaurant membership and role, menu-item ownership, file purpose, MIME type and the 10 MB maximum. It creates a pending airqr_files row and returns a five-minute presigned R2 PUT URL.
+4. The browser uploads directly to R2 using the signed Content-Type header.
+5. The browser calls the completion route. The Function uses HeadObject to verify actual file size and content type before marking the metadata row uploaded and attaching the object key to the menu item.
+6. Public guest menu responses receive only short-lived signed image URLs. The private object key is stripped from public responses.
 
-The private document keeps the latest 400 bills for reports (all bills are kept in `payments/`) and fits roughly
-2,000–3,000 guests. Moving guests to their own collection is the next step when a restaurant outgrows that.
+Private document downloads are owner/manager-only and use short-lived signed GET URLs. Pending uploads expire. The daily R2 cleanup trigger is created but remains disabled until R2 credentials are configured; it removes expired incomplete uploads and orphaned/replaced menu photos.
 
-#### Firebase setup
+### Cloudflare setup required to activate uploads
 
-1. Create a Firebase project, add a **Web app**, enable **Authentication → Email/Password**, create a
-   **Cloud Firestore** database (region e.g. `asia-south1` Mumbai).
-2. Deploy the rules: `npx firebase-tools deploy --only firestore --project <project-id>`.
-3. Add the `VITE_FIREBASE_*` values from `.env.example` to **Vercel → Settings → Environment Variables**
-   (Production and Preview), then redeploy.
-4. Firebase Console → Authentication → Settings → **Authorized domains**: add your Vercel domain(s).
+In Cloudflare Dashboard, open R2, then Manage R2 API Tokens, Create API token. Choose Object Read & Write and scope it to the airqr bucket only. Copy the Access Key ID and Secret Access Key once. Add these variables to Neon Dashboard, AirQR project, production branch, Functions, airqr, Environment variables:
 
-Staff passwords: owners send a reset email from **Staff** (Firebase does not let a browser set someone else's password).
+R2_ACCOUNT_ID=1e80a967148b02852d23bab933c93973
+R2_BUCKET_NAME=airqr
+R2_ACCESS_KEY_ID=<bucket-scoped Access Key ID>
+R2_SECRET_ACCESS_KEY=<bucket-scoped Secret Access Key>
 
-#### Test against emulators
+Do not add these credentials to the frontend, Vercel VITE_* variables or Git. Do not send them in chat.
 
-```bash
-npm run emulators                       # Auth + Firestore with firestore.rules
-# .env.local: VITE_FIREBASE_API_KEY=demo-key, VITE_FIREBASE_PROJECT_ID=demo-airqr,
-#             VITE_FIREBASE_APP_ID=1:1:web:1, VITE_USE_EMULATORS=true
-npm run dev
-```
+The private bucket also needs a CORS policy for browser PUT uploads. Allow only the production AirQR origin, the exact Vercel preview origin being tested, and http://localhost:5173 for local testing. Allow PUT, GET and HEAD; allow the Content-Type request header; optionally expose ETag; set MaxAgeSeconds to 3600. Keep the bucket private—presigned URLs are the temporary access mechanism.
 
-## Deploy (Vercel)
+## Neon deployment
 
-`vercel.json` is included (Vite build, SPA rewrites). Import the GitHub repo in Vercel, or run `npx vercel --prod`.
+The Neon project is sparkling-shadow-25184671, branch production. The Function source is functions/src/index.ts, and neon.ts declares the API and existing guest-request recovery schedule. Functions are built for Node.js 24.
 
+Run npm run functions:build and npm run functions:lint to build and check the server. After authenticating with the Neon CLI, run npx neon@latest deploy and review the plan before applying config changes. The R2 cleanup schedule is intentionally not declared for automatic activation until the R2 environment variables are present and a live upload has been verified.
 
-## Guest request processing (Firebase mode)
+## Verification
 
-Guest QR requests are durable documents under restaurants/{rid}/requests/{id}. The Firebase Functions v2 codebase in functions/ processes requests independently of staff browsers.
+Run npm run build, npm run test:unit, npm run functions:build, npm run functions:lint and npm run test:r2:presign.
 
-Lifecycle:
-- pending → processing → applied in one atomic Firestore transaction.
-- Transient infrastructure errors become retry with exponential backoff.
-- Invalid requests and requests exhausted after eight attempts remain failed for review.
-- A one-minute scheduled recovery worker reclaims due retries and expired processing leases.
-- Owners and managers can view and retry a failed request from Orders & Kitchen; waiters and kitchen staff cannot. Only owners can delete request records.
-
-Before enabling this in a Firebase project, deploy the required Firestore indexes, rules and Functions together:
-firebase deploy --only firestore:rules,firestore:indexes,functions:airqr
-
-The functions use Node.js 22 and deploy in asia-south1. Scheduled recovery requires a Firebase project on the Blaze (pay-as-you-go) plan. The local build does not deploy anything to the configured Firebase project.
+The R2 presigning test uses dummy local credentials and validates signed URL shape/expiry only; it does not upload to Cloudflare. A real upload test requires the bucket-scoped R2 credentials and bucket CORS policy described above.

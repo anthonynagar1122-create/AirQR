@@ -3,7 +3,6 @@ import { useParams, useSearchParams } from 'react-router-dom';
 import { Modal, STATUS, VegDot, useAction, useToast } from '../../components/ui';
 import { inr, upiLink } from '../../lib/format';
 import type { OrderLine, Table } from '../../lib/types';
-import { AUTH_MODE } from '../../services/auth';
 import { db } from '../../services/db';
 import type { GuestRequest, PublicView } from '../../services/guestOps';
 import { computeBill } from '../../services/ops';
@@ -50,12 +49,10 @@ export default function TablePage() {
 
   if (view === undefined) return <div className="min-h-dvh grid place-items-center font-black text-slate-400">Loading menu…</div>;
   if (!qrToken) return <NotFound message="This table QR code is out of date. Please ask staff to print the current table QR code." />;
-  if (!view || !r) return <NotFound message={AUTH_MODE === 'local'
-    ? "We couldn't find this restaurant. In local preview mode, open guest links on the same device as the restaurant login."
-    : "We couldn't find this restaurant. Please ask the staff for help."} />;
+  if (!view || !r) return <NotFound message="We could not find this restaurant or table QR code. Please ask staff for a fresh QR." />;
   if (!t) return <NotFound message={`Table ${table} doesn't exist at ${r.name}. Please ask the staff for help.`} />;
 
-  const send = (req: GuestRequest) => db.sendGuestRequest(r.id, n, qrToken, req);
+  const send = (req: GuestRequest) => db.sendGuestRequest(r.id, r.slug, n, qrToken, req);
   const cartLines: OrderLine[] = Object.entries(cart).filter(([, qty]) => qty > 0).map(([id, qty]) => {
     const m = view.menu.find((x) => x.id === id);
     return { itemId: id, name: m?.name ?? '', price: m?.price ?? 0, qty };
@@ -206,7 +203,12 @@ export default function TablePage() {
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mt-3">
               {menu.map((m) => (
                 <div key={m.id} className="card p-4 flex flex-col">
-                  <div className="flex justify-between"><span className="text-3xl">{m.emoji}</span><VegDot veg={m.veg} /></div>
+                  <div className="flex justify-between items-start gap-2">
+                    {m.imageUrl
+                      ? <img src={m.imageUrl} alt={m.name} loading="lazy" className="w-full h-28 object-cover rounded-xl" />
+                      : <span className="text-3xl">{m.emoji}</span>}
+                    <VegDot veg={m.veg} />
+                  </div>
                   <p className="font-black mt-2 leading-tight">{m.name}</p>
                   {m.popular && <span className="chip bg-orange-100 text-brand w-fit mt-1">Bestseller</span>}
                   {m.description && <p className="text-xs text-slate-500 mt-1 line-clamp-2">{m.description}</p>}

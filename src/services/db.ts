@@ -8,8 +8,7 @@
  * and Firebase Auth, then change the `db` export at the bottom of this file.
  */
 import type { Restaurant, RestaurantData, User } from '../lib/types';
-import { firebaseEnabled } from './firebase';
-import { FirestoreBackend } from './db.firestore';
+import { NeonBackend } from './db.neon';
 import { applyGuestRequest, publicMenu, publicRestaurant, publicTable, type FailedGuestRequest, type GuestRequest, type PublicView } from './guestOps';
 import { emptyData } from './ops';
 import { secureToken } from '../lib/format';
@@ -33,7 +32,7 @@ export interface Backend {
   /** Guest side: live public view (restaurant, in-stock menu, one table). `null` = not found. */
   watchPublic(slug: string, tableNumber: number, qrToken: string, cb: (v: PublicView | null) => void): () => void;
   /** Guest side: submit an order, waiter call, bill, payment notification or feedback request. */
-  sendGuestRequest(restaurantId: string, tableNumber: number, qrToken: string, req: GuestRequest): Promise<void>;
+  sendGuestRequest(restaurantId: string, slug: string, tableNumber: number, qrToken: string, req: GuestRequest): Promise<void>;
   watchFailedGuestRequests(restaurantId: string, cb: (requests: FailedGuestRequest[]) => void): () => void;
   retryFailedGuestRequest(restaurantId: string, requestId: string): Promise<void>;
 }
@@ -169,7 +168,7 @@ export class LocalBackend implements Backend {
     return () => { alive = false; unsub(); };
   }
 
-  async sendGuestRequest(restaurantId: string, tableNumber: number, qrToken: string, req: GuestRequest) {
+  async sendGuestRequest(restaurantId: string, _slug: string, tableNumber: number, qrToken: string, req: GuestRequest) {
     const r = await this.getRestaurant(restaurantId);
     if (!r) throw new Error('Restaurant not found');
     await this.mutate(restaurantId, (d) => {
@@ -191,4 +190,4 @@ export class LocalBackend implements Backend {
 }
 
 export const localBackend = new LocalBackend();
-export const db: Backend = firebaseEnabled ? new FirestoreBackend() : localBackend;
+export const db = new NeonBackend();

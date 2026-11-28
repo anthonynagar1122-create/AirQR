@@ -1,12 +1,12 @@
 {
   "compilerOptions": {
-    "module": "commonjs",
+    "module": "ESNext",
     "target": "ES2022",
     "lib": [
       "ES2022",
       "DOM"
     ],
-    "moduleResolution": "node",
+    "moduleResolution": "Bundler",
     "rootDir": "..",
     "outDir": "lib",
     "strict": true,

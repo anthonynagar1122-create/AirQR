@@ -47,7 +47,7 @@ export default function AppLayout() {
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <span data-testid="sync-status" role="status" aria-live="polite" title={syncStatus === "synced" ? "Firestore is connected and receiving live updates" : syncStatus === "offline" ? "Live updates are unavailable; changes may be pending" : syncStatus === "local" ? "This browser is using local preview storage" : "Connecting to Firestore"} className={syncStatus === "synced" ? "chip bg-green-100 text-green-800" : syncStatus === "offline" ? "chip bg-red-100 text-red-700" : "chip bg-slate-100 text-slate-600"}>{syncStatus === "synced" ? "● Live sync" : syncStatus === "offline" ? "● Offline" : syncStatus === "local" ? "Local preview" : "◌ Connecting"}</span>
+              <span data-testid="sync-status" role="status" aria-live="polite" title={syncStatus === "synced" ? "Neon is connected and receiving updates" : syncStatus === "offline" ? "Live updates are unavailable; changes may be pending" : syncStatus === "local" ? "This browser is using local preview storage" : "Connecting to Neon"} className={syncStatus === "synced" ? "chip bg-green-100 text-green-800" : syncStatus === "offline" ? "chip bg-red-100 text-red-700" : "chip bg-slate-100 text-slate-600"}>{syncStatus === "synced" ? "● Live sync" : syncStatus === "offline" ? "● Offline" : syncStatus === "local" ? "Local preview" : "◌ Connecting"}</span>
               {calls > 0 && can('owner', 'manager', 'waiter') && (
                 <NavLink to="/app/kitchen" className="chip bg-amber-100 text-amber-800 animate-pulse">🛎️ {calls} waiter call{calls > 1 ? 's' : ''}</NavLink>
               )}
