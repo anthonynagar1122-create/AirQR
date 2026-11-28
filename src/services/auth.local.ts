@@ -47,7 +47,7 @@ function validatePassword(p: string) {
 async function uniqueSlug(base: string) {
   let slug = slugify(base) || 'restaurant';
   let n = 1;
-  while (await db.getRestaurantBySlug(slug)) slug = `${slugify(base)}-${++n}`;
+  while (await db.slugExists(slug)) slug = `${slugify(base)}-${++n}`;
   return slug;
 }
 

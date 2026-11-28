@@ -7,23 +7,17 @@
  * immediately (local mode) or by the staff app (Firebase mode).
  */
 import { uid } from '../lib/format';
-import type { MenuItem, OrderLine, PendingPayment, Restaurant, RestaurantData, TableStatus } from '../lib/types';
-import { addToTable, callWaiter, computeBill, findOrCreateGuest, findTable, seatGuest } from './ops';
+import type { MenuItem, OrderLine, Restaurant, RestaurantData, TableStatus } from '../lib/types';
+import { addToTable, callWaiter, computeBill, findTable } from './ops';
 
-export interface PublicGuest {
-  name: string;
-  points: number;
-  visits: number;
-  favourite: string;
-  usual: OrderLine[];
-}
+export type PublicRestaurant = Pick<Restaurant,
+  'id' | 'slug' | 'name' | 'type' | 'tagline' | 'gstPercent' | 'upiId' | 'upiName' | 'googleReviewUrl'
+>;
 
 export interface PublicTable {
   number: number;
   status: TableStatus;
   lines: OrderLine[];
-  guest: PublicGuest | null;
-  pendingPayment: PendingPayment | null;
 }
 
 export interface PublicMenu {
@@ -32,17 +26,25 @@ export interface PublicMenu {
 }
 
 export interface PublicView extends PublicMenu {
-  restaurant: Restaurant;
+  restaurant: PublicRestaurant;
   table: PublicTable | null;
 }
 
 export type GuestRequest =
   | { type: 'order'; lines: { itemId: string; qty: number }[]; note: string }
   | { type: 'call'; message: string }
-  | { type: 'join'; name: string; phone: string }
   | { type: 'bill' }
-  | { type: 'paid'; pointsRedeemed: number; tip: number }
-  | { type: 'feedback'; rating: number; comment: string; guestName: string };
+  | { type: 'paid'; tip: number }
+  | { type: 'feedback'; rating: number; comment: string };
+
+/** Explicit allow-list for information that may be read without signing in. */
+export function publicRestaurant(r: Restaurant): PublicRestaurant {
+  return {
+    id: r.id, slug: r.slug, name: r.name, type: r.type, tagline: r.tagline,
+    gstPercent: r.gstPercent, upiId: r.upiId, upiName: r.upiName,
+    googleReviewUrl: r.googleReviewUrl,
+  };
+}
 
 export const publicMenu = (d: RestaurantData): PublicMenu => ({
   menu: d.menu.filter((m) => m.inStock),
@@ -52,13 +54,11 @@ export const publicMenu = (d: RestaurantData): PublicMenu => ({
 export function publicTable(d: RestaurantData, n: number): PublicTable | null {
   const t = d.tables.find((x) => x.number === n);
   if (!t) return null;
-  const g = t.guestId ? d.guests.find((x) => x.id === t.guestId) : undefined;
+  // Do not expose guest IDs, names, phone numbers, loyalty data or payment metadata.
   return {
     number: t.number,
     status: t.status,
-    lines: t.lines,
-    guest: g ? { name: g.name, points: g.points, visits: g.visits, favourite: g.favourite, usual: g.usual } : null,
-    pendingPayment: t.pendingPayment ?? null,
+    lines: t.lines.map(({ itemId, name, price, qty }) => ({ itemId, name, price, qty })),
   };
 }
 
@@ -82,25 +82,21 @@ export function applyGuestRequest(d: RestaurantData, r: Restaurant, n: number, r
     }
     case 'call':
       return callWaiter(d, n, text(req.message, 80) || 'Need help');
-    case 'join': {
-      const g = findOrCreateGuest(d, text(req.name, 60), text(req.phone, 20));
-      return seatGuest(d, n, g);
-    }
     case 'bill':
       if (!t.lines.length) throw new Error('Nothing ordered yet');
       if (t.status === 'occupied') t.status = 'bill_sent';
       return;
     case 'paid': {
       if (!t.lines.length) throw new Error('Nothing to pay');
-      const g = t.guestId ? d.guests.find((x) => x.id === t.guestId) : undefined;
-      const b = computeBill(t, r, g, clampInt(req.pointsRedeemed, 0, 1_000_000), clampInt(req.tip, 0, 100_000));
+      // Public QR guests cannot claim or redeem loyalty points without verified identity.
+      const b = computeBill(t, r, undefined, 0, clampInt(req.tip, 0, 100_000));
       t.status = 'payment_pending';
       t.pendingPayment = { amount: b.payable, mode: 'UPI', pointsRedeemed: b.pointsRedeemed, tip: b.tip, at: Date.now() };
       return;
     }
     case 'feedback':
       d.feedback.unshift({
-        id: uid('f_'), guestName: text(req.guestName, 60) || 'Guest', tableNumber: n,
+        id: uid('f_'), guestName: 'Guest', tableNumber: n,
         rating: clampInt(req.rating, 1, 5), comment: text(req.comment, 500), createdAt: Date.now(),
       });
       return;

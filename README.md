@@ -32,7 +32,7 @@ Click **Try the live demo** on the home page for a pre-filled restaurant
 | Reports | Owner, Manager | Sales by day, payment modes, top dishes, GST, tips, staff performance, guest ratings, CSV export |
 | Staff | Owner | Create manager/waiter/kitchen logins, change role, reset password, disable |
 | Settings | Owner | Profile, guest link, UPI ID, GST %, Google review link, loyalty rules, backup/restore, delete account |
-| Guest page `/r/:slug/t/:table` | Anyone with the QR | Menu, order from seat, call waiter, join loyalty with mobile number, repeat usual, live bill, points discount, tip, split, pay by UPI intent, rating → Google review or private feedback |
+| Guest page `/r/:slug/t/:table` | Anyone with the QR | Menu, order from seat, call waiter, live bill, tip, UPI intent, rating → Google review or private feedback. Loyalty enrollment/redemption from the public QR is disabled until phone verification is implemented. |
 
 ## Architecture
 
@@ -56,11 +56,13 @@ src/
 #### Firestore layout (`src/services/db.firestore.ts`)
 
 ```
-restaurants/{rid}                  profile (public: name, UPI ID, GST %, loyalty rules)
+restaurants/{rid}                  full profile (staff-only; includes owner metadata)
 restaurants/{rid}/private/data     tables, menu, guests (CRM), KOTs, recent bills — staff only
+restaurants/{rid}/public/profile   allow-listed business details — public
 restaurants/{rid}/public/menu      in-stock menu — public
-restaurants/{rid}/tables/{n}       what a guest at table n sees — public
-restaurants/{rid}/requests/{id}    guest requests (order, waiter call, join, bill, paid, feedback) — public create only
+restaurants/{rid}/publicTables/{token}  token-bound table status + order lines — public get only (128-bit random token; no guest identity or payment metadata)
+restaurants/{rid}/tables/{n}       legacy predictable table paths — staff-only and removed during owner migration
+restaurants/{rid}/requests/{id}    token-bound guest requests (order, waiter call, bill, paid, feedback) — public create only
 restaurants/{rid}/payments/{id}    full bill history — staff
 slugs/{slug}                       guest link → restaurant
 users/{uid}                        staff profile: restaurantId, role, active

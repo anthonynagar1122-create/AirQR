@@ -68,6 +68,8 @@ export type TableStatus = 'free' | 'occupied' | 'bill_sent' | 'payment_pending' 
 export interface Table {
   id: string;
   number: number;
+  /** 128-bit random token embedded in this table's printed guest QR. */
+  qrToken: string;
   seats: number;
   status: TableStatus;
   guestId?: string;

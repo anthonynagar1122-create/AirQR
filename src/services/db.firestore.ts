@@ -4,7 +4,8 @@
  *   restaurants/{rid}                   Restaurant profile (public read: name, UPI ID, GST %…)
  *   restaurants/{rid}/private/data      Operational data: tables, menu, guests, KOTs, recent bills (staff only)
  *   restaurants/{rid}/public/menu       In-stock menu projection (public read)
- *   restaurants/{rid}/tables/{number}   Per-table projection a guest sees (public read)
+ *   restaurants/{rid}/tables/{number}   Legacy predictable path (staff-only)
+ *   restaurants/{rid}/publicTables/{token} Token-bound guest projection (public get)
  *   restaurants/{rid}/requests/{id}     Guest requests queue (public create, staff read/delete)
  *   restaurants/{rid}/payments/{id}     Permanent bill history (staff)
  *   slugs/{slug}                        Guest link name → restaurant id
@@ -19,9 +20,10 @@ import {
 } from 'firebase/firestore';
 import type { Restaurant, RestaurantData, User } from '../lib/types';
 import type { Backend } from './db';
-import { friendlyError, fs } from './firebase';
-import { applyGuestRequest, publicMenu, publicTable, type GuestRequest, type PublicMenu, type PublicTable, type PublicView } from './guestOps';
+import { fbAuth, friendlyError, fs } from './firebase';
+import { applyGuestRequest, publicMenu, publicRestaurant, publicTable, type GuestRequest, type PublicMenu, type PublicRestaurant, type PublicTable, type PublicView } from './guestOps';
 import { emptyData } from './ops';
+import { secureToken } from '../lib/format';
 
 const LIMITS = { payments: 400, kots: 150, pointsTx: 400, feedback: 200, campaigns: 50, waiterCalls: 50 };
 const MAX_DOC_CHARS = 950_000; // Firestore documents are capped at 1 MiB
@@ -38,6 +40,7 @@ interface Live {
 export class FirestoreBackend implements Backend {
   private db: Firestore;
   private live = new Map<string, Live>();
+  private migratedPublicViews = new Set<string>();
 
   constructor() {
     if (!fs) throw new Error('Firebase is not configured');
@@ -47,7 +50,8 @@ export class FirestoreBackend implements Backend {
   private rRef = (rid: string) => doc(this.db, 'restaurants', rid);
   private privRef = (rid: string) => doc(this.db, 'restaurants', rid, 'private', 'data');
   private menuRef = (rid: string) => doc(this.db, 'restaurants', rid, 'public', 'menu');
-  private tableRef = (rid: string, n: number) => doc(this.db, 'restaurants', rid, 'tables', String(n));
+  private publicProfileRef = (rid: string) => doc(this.db, 'restaurants', rid, 'public', 'profile');
+  private publicTableRef = (rid: string, token: string) => doc(this.db, 'restaurants', rid, 'publicTables', token);
   private slugRef = (slug: string) => doc(this.db, 'slugs', slug);
   private userRef = (uid: string) => doc(this.db, 'users', uid);
 
@@ -56,17 +60,76 @@ export class FirestoreBackend implements Backend {
     const l = this.live.get(id);
     if (l && l.restaurant !== undefined) return l.restaurant;
     const s = await getDoc(this.rRef(id));
-    return s.exists() ? (s.data() as Restaurant) : null;
+    if (!s.exists()) return null;
+    const restaurant = s.data() as Restaurant;
+    // One-time migration for existing restaurants: publish only an allow-listed
+    // profile and rewrite old table projections without guest or payment data.
+    if (fbAuth?.currentUser?.uid === restaurant.ownerId && !this.migratedPublicViews.has(restaurant.id)) {
+      try {
+        await this.backfillPublicViews(restaurant);
+        this.migratedPublicViews.add(restaurant.id);
+      } catch (e) {
+        console.error('AirQR public profile migration failed', e);
+      }
+    }
+    return restaurant;
   }
 
-  async getRestaurantBySlug(slug: string) {
-    const s = await getDoc(this.slugRef(slug));
-    if (!s.exists()) return null;
-    return this.getRestaurant(String(s.data().restaurantId));
+  async slugExists(slug: string) {
+    return (await getDoc(this.slugRef(slug))).exists();
+  }
+
+  private async backfillPublicViews(restaurant: Restaurant) {
+    const [profile, privateData, legacyTables, publicTables] = await Promise.all([
+      getDoc(this.publicProfileRef(restaurant.id)),
+      getDoc(this.privRef(restaurant.id)),
+      getDocs(collection(this.db, 'restaurants', restaurant.id, 'tables')),
+      getDocs(collection(this.db, 'restaurants', restaurant.id, 'publicTables')),
+    ]);
+    const data = privateData.exists() ? privateData.data() as RestaurantData : emptyData(0);
+    const tokenMigrationNeeded = data.tables.some((table) => !/^[a-f0-9]{32}$/i.test(table.qrToken ?? ''));
+    const publicTokenIds = new Set(publicTables.docs.map((tableDoc) => tableDoc.id));
+    const projectionMissing = data.tables.some((table) => !table.qrToken || !publicTokenIds.has(table.qrToken));
+    if (profile.exists() && !tokenMigrationNeeded && !projectionMissing && legacyTables.empty) return;
+
+    for (const table of data.tables) {
+      if (!/^[a-f0-9]{32}$/i.test(table.qrToken ?? '')) table.qrToken = secureToken();
+    }
+    const activeTokens = new Set(data.tables.map((table) => table.qrToken));
+    const batch = writeBatch(this.db);
+    batch.set(this.publicProfileRef(restaurant.id), publicRestaurant(restaurant));
+    batch.set(this.menuRef(restaurant.id), publicMenu(data));
+    batch.set(this.privRef(restaurant.id), data);
+    // Remove old predictable table-number documents and any obsolete token projections.
+    legacyTables.docs.forEach((tableDoc) => batch.delete(tableDoc.ref));
+    publicTables.docs.forEach((tableDoc) => {
+      if (!activeTokens.has(tableDoc.id)) batch.delete(tableDoc.ref);
+    });
+    for (const table of data.tables) {
+      batch.set(this.publicTableRef(restaurant.id, table.qrToken), publicTable(data, table.number)!);
+    }
+    await batch.commit();
   }
 
   async saveRestaurant(r: Restaurant) {
     try {
+      // Registration bootstraps restaurant + slug + safe public profile before
+      // the owner's Firestore user profile exists. Avoid reading private docs.
+      if (r.ownerId && fbAuth?.currentUser?.uid === r.ownerId) {
+        const ownerProfile = await getDoc(this.userRef(r.ownerId));
+        if (!ownerProfile.exists()) {
+          const taken = await getDoc(this.slugRef(r.slug));
+          if (taken.exists() && taken.data().restaurantId !== r.id) {
+            throw new Error('That restaurant link is already taken');
+          }
+          const batch = writeBatch(this.db);
+          batch.set(this.rRef(r.id), r);
+          batch.set(this.slugRef(r.slug), { restaurantId: r.id });
+          batch.set(this.publicProfileRef(r.id), publicRestaurant(r));
+          await batch.commit();
+          return;
+        }
+      }
       await runTransaction(this.db, async (tx) => {
         const cur = await tx.get(this.rRef(r.id));
         const old = cur.exists() ? (cur.data() as Restaurant) : null;
@@ -76,7 +139,9 @@ export class FirestoreBackend implements Backend {
           tx.set(this.slugRef(r.slug), { restaurantId: r.id });
           if (old) tx.delete(this.slugRef(old.slug));
         }
-        tx.set(this.rRef(r.id), { ...r, ownerId: old?.ownerId ?? r.ownerId });
+        const saved = { ...r, ownerId: old?.ownerId ?? r.ownerId };
+        tx.set(this.rRef(r.id), saved);
+        tx.set(this.publicProfileRef(r.id), publicRestaurant(saved));
       });
     } catch (e) {
       throw friendlyError(e);
@@ -87,8 +152,8 @@ export class FirestoreBackend implements Backend {
     const r = await this.getRestaurant(id);
     const sub = async (name: string) => (await getDocs(collection(this.db, 'restaurants', id, name))).docs.map((d) => d.ref);
     const refs: DocumentReference[] = [
-      ...(await sub('tables')), ...(await sub('requests')), ...(await sub('payments')),
-      this.menuRef(id), this.privRef(id),
+      ...(await sub('tables')), ...(await sub('publicTables')), ...(await sub('requests')), ...(await sub('payments')),
+      this.menuRef(id), this.publicProfileRef(id), this.privRef(id),
     ];
     if (r) refs.push(this.slugRef(r.slug));
     const users = (await getDocs(query(collection(this.db, 'users'), where('restaurantId', '==', id)))).docs;
@@ -157,6 +222,9 @@ export class FirestoreBackend implements Backend {
     const before = current ?? emptyData(0);
     const d: RestaurantData = structuredClone(before);
     const result = fn(d);
+    for (const table of d.tables) {
+      if (!/^[a-f0-9]{32}$/i.test(table.qrToken ?? '')) table.qrToken = secureToken();
+    }
 
     const known = new Set(before.payments.map((p) => p.id));
     for (const p of d.payments) if (!known.has(p.id)) tx.set(doc(this.db, 'restaurants', rid, 'payments', p.id), p);
@@ -177,9 +245,14 @@ export class FirestoreBackend implements Backend {
     if (!current || !same(publicMenu(before), m1)) tx.set(this.menuRef(rid), m1);
     for (const t of d.tables) {
       const p = publicTable(d, t.number);
-      if (!current || !same(publicTable(before, t.number), p)) tx.set(this.tableRef(rid, t.number), p!);
+      if (!current || t.qrToken !== before.tables.find((old) => old.number === t.number)?.qrToken || !same(publicTable(before, t.number), p)) tx.set(this.publicTableRef(rid, t.qrToken), p!);
     }
-    for (const t of before.tables) if (!d.tables.some((x) => x.number === t.number)) tx.delete(this.tableRef(rid, t.number));
+    for (const t of before.tables) {
+      const next = d.tables.find((x) => x.number === t.number);
+      if (!next || (t.qrToken && next.qrToken !== t.qrToken)) {
+        if (t.qrToken) tx.delete(this.publicTableRef(rid, t.qrToken));
+      }
+    }
     return result;
   }
 
@@ -244,15 +317,16 @@ export class FirestoreBackend implements Backend {
   }
 
   // ---------- guest side ----------
-  watchPublic(slug: string, tableNumber: number, cb: (v: PublicView | null) => void) {
+  watchPublic(slug: string, tableNumber: number, qrToken: string, cb: (v: PublicView | null) => void) {
     let alive = true;
     const stops: (() => void)[] = [];
     (async () => {
+      if (!/^[a-f0-9]{32}$/i.test(qrToken)) return cb(null);
       const s = await getDoc(this.slugRef(slug)).catch(() => null);
       if (!alive) return;
       if (!s?.exists()) return cb(null);
       const rid = String(s.data().restaurantId);
-      let restaurant: Restaurant | null | undefined;
+      let restaurant: PublicRestaurant | null | undefined;
       let menu: PublicMenu | undefined;
       let table: PublicTable | null | undefined;
       const emit = () => {
@@ -261,20 +335,24 @@ export class FirestoreBackend implements Backend {
       };
       const fail = (e: unknown) => { console.error(e); cb(null); };
       stops.push(
-        onSnapshot(this.rRef(rid), (x) => { restaurant = x.exists() ? (x.data() as Restaurant) : null; emit(); }, fail),
+        onSnapshot(this.publicProfileRef(rid), (x) => { restaurant = x.exists() ? (x.data() as PublicRestaurant) : null; emit(); }, fail),
         onSnapshot(this.menuRef(rid), (x) => { menu = x.exists() ? (x.data() as PublicMenu) : { menu: [], categories: [] }; emit(); }, fail),
-        onSnapshot(this.tableRef(rid, tableNumber), (x) => { table = x.exists() ? (x.data() as PublicTable) : null; emit(); }, fail),
+        onSnapshot(this.publicTableRef(rid, qrToken), (x) => {
+          const candidate = x.exists() ? x.data() as PublicTable : null;
+          table = candidate?.number === tableNumber ? candidate : null;
+          emit();
+        }, fail),
       );
       if (!alive) stops.forEach((f) => f());
     })();
     return () => { alive = false; stops.forEach((f) => f()); };
   }
 
-  async sendGuestRequest(restaurantId: string, tableNumber: number, req: GuestRequest) {
+  async sendGuestRequest(restaurantId: string, tableNumber: number, qrToken: string, req: GuestRequest) {
     const { type, ...payload } = req;
     try {
       await addDoc(collection(this.db, 'restaurants', restaurantId, 'requests'), {
-        type, tableNumber, payload, createdAt: serverTimestamp(),
+        type, tableNumber, qrToken, payload, createdAt: serverTimestamp(),
       });
     } catch (e) {
       throw friendlyError(e);
@@ -292,9 +370,14 @@ export class FirestoreBackend implements Backend {
         await runTransaction(this.db, async (tx) => {
           const [req, r, priv] = await Promise.all([tx.get(ref), tx.get(this.rRef(restaurantId)), tx.get(this.privRef(restaurantId))]);
           if (!req.exists() || !r.exists()) return; // already handled by another staff screen
-          const { type, tableNumber, payload } = req.data() as { type: GuestRequest['type']; tableNumber: number; payload: object };
-          this.applyInTx(tx, restaurantId, priv.exists() ? (priv.data() as RestaurantData) : null, (d) =>
-            applyGuestRequest(d, r.data() as Restaurant, Number(tableNumber), { ...payload, type } as GuestRequest));
+          const { type, tableNumber, qrToken, payload } = req.data() as {
+            type: GuestRequest['type']; tableNumber: number; qrToken: string; payload: object;
+          };
+          this.applyInTx(tx, restaurantId, priv.exists() ? (priv.data() as RestaurantData) : null, (d) => {
+            const table = d.tables.find((x) => x.number === Number(tableNumber) && x.qrToken === qrToken);
+            if (!table) throw new Error('This table QR is invalid or has been replaced');
+            applyGuestRequest(d, r.data() as Restaurant, Number(tableNumber), { ...payload, type } as GuestRequest);
+          });
           tx.delete(ref);
         });
       } catch (e) {

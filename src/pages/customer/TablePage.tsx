@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { Modal, STATUS, VegDot, useAction, useToast } from '../../components/ui';
-import { inr, normalizePhone, upiLink } from '../../lib/format';
-import type { Guest, OrderLine, Table } from '../../lib/types';
+import { inr, upiLink } from '../../lib/format';
+import type { OrderLine, Table } from '../../lib/types';
 import { AUTH_MODE } from '../../services/auth';
 import { db } from '../../services/db';
 import type { GuestRequest, PublicView } from '../../services/guestOps';
@@ -11,6 +11,8 @@ import NotFound from '../NotFound';
 
 export default function TablePage() {
   const { slug = '', table = '' } = useParams();
+  const [searchParams] = useSearchParams();
+  const qrToken = searchParams.get('k') ?? '';
   const n = Number(table);
   const run = useAction();
   const toast = useToast();
@@ -20,13 +22,9 @@ export default function TablePage() {
   const [vegOnly, setVegOnly] = useState(false);
   const [q, setQ] = useState('');
   const [note, setNote] = useState('');
-  const [join, setJoin] = useState({ name: '', phone: '' });
-  const [joining, setJoining] = useState(false);
-  const [skipJoin, setSkipJoin] = useState(false);
-  const [usePoints, setUsePoints] = useState(true);
   const [tipPct, setTipPct] = useState(0);
   const [split, setSplit] = useState(1);
-  const [paid, setPaid] = useState<{ earned: number; name: string } | null>(null);
+  const [paid, setPaid] = useState(false);
   const [rating, setRating] = useState(0);
   const [comment, setComment] = useState('');
   const [rated, setRated] = useState(false);
@@ -35,30 +33,29 @@ export default function TablePage() {
 
   useEffect(() => {
     setView(undefined);
-    return db.watchPublic(slug, n, setView);
-  }, [slug, n]);
+    return db.watchPublic(slug, n, qrToken, setView);
+  }, [slug, n, qrToken]);
 
   const r = view?.restaurant;
   const t = view?.table ?? null;
-  const guest = t?.guest ?? null;
   const menu = useMemo(() => (view?.menu ?? []).filter((m) => m.inStock && (!vegOnly || m.veg) && (cat === 'All' || m.category === cat) && m.name.toLowerCase().includes(q.toLowerCase())), [view, vegOnly, cat, q]);
   const cats = useMemo(() => ['All', ...new Set((view?.menu ?? []).map((m) => m.category))], [view]);
 
   useEffect(() => {
     if (r) document.title = `${r.name} · Table ${n}`;
   }, [r, n]);
-  useEffect(() => { if (guest) setJoining(false); }, [guest]);
 
   // Staff confirmed our payment → table moved on.
-  const confirmed = paid !== null && t && t.status !== 'payment_pending' && t.status !== 'bill_sent';
+  const confirmed = paid && t && t.status !== 'payment_pending' && t.status !== 'bill_sent';
 
   if (view === undefined) return <div className="min-h-dvh grid place-items-center font-black text-slate-400">Loading menu…</div>;
+  if (!qrToken) return <NotFound message="This table QR code is out of date. Please ask staff to print the current table QR code." />;
   if (!view || !r) return <NotFound message={AUTH_MODE === 'local'
     ? "We couldn't find this restaurant. In local preview mode, open guest links on the same device as the restaurant login."
     : "We couldn't find this restaurant. Please ask the staff for help."} />;
   if (!t) return <NotFound message={`Table ${table} doesn't exist at ${r.name}. Please ask the staff for help.`} />;
 
-  const send = (req: GuestRequest) => db.sendGuestRequest(r.id, n, req);
+  const send = (req: GuestRequest) => db.sendGuestRequest(r.id, n, qrToken, req);
   const cartLines: OrderLine[] = Object.entries(cart).filter(([, qty]) => qty > 0).map(([id, qty]) => {
     const m = view.menu.find((x) => x.id === id);
     return { itemId: id, name: m?.name ?? '', price: m?.price ?? 0, qty };
@@ -66,40 +63,26 @@ export default function TablePage() {
   const cartCount = cartLines.reduce((s, l) => s + l.qty, 0);
   const cartTotal = cartLines.reduce((s, l) => s + l.qty * l.price, 0);
   const tbl = { lines: t.lines } as Table;
-  const g = guest ? ({ points: guest.points } as Guest) : undefined;
-  const preBill = computeBill(tbl, r, g, Number.MAX_SAFE_INTEGER, 0);
+  const preBill = computeBill(tbl, r, undefined, 0, 0);
   const tip = Math.round((preBill.total * tipPct) / 100);
-  const bill = computeBill(tbl, r, g, usePoints ? preBill.maxPts : 0, tip);
+  const bill = computeBill(tbl, r, undefined, 0, tip);
   const billMode = t.status === 'bill_sent' || t.status === 'payment_pending';
-
-  const identify = async () => {
-    if (normalizePhone(join.phone).length !== 10) return run(async () => { throw new Error('Enter a valid 10-digit mobile number'); });
-    const ok = await run(() => send({ type: 'join', name: join.name, phone: join.phone }).then(() => true), 'Welcome! Your points will be added automatically ⭐');
-    if (ok) setJoining(true);
-  };
 
   const placeOrder = async () => {
     const ok = await run(() => send({ type: 'order', note, lines: cartLines.map((l) => ({ itemId: l.itemId, qty: l.qty })) }).then(() => true));
     if (ok) { setCart({}); setNote(''); setCartOpen(false); toast('Order sent to the kitchen 👨‍🍳'); }
   };
-  const repeatUsual = () => {
-    if (!guest?.usual.length) return;
-    const next: Record<string, number> = { ...cart };
-    guest.usual.forEach((l) => { if (view.menu.some((m) => m.id === l.itemId && m.inStock)) next[l.itemId] = (next[l.itemId] ?? 0) + l.qty; });
-    setCart(next);
-    setCartOpen(true);
-  };
   const askBill = () => run(() => send({ type: 'bill' }), 'Bill requested 🧾');
   const iPaid = async () => {
-    const ok = await run(() => send({ type: 'paid', pointsRedeemed: bill.pointsRedeemed, tip: bill.tip }).then(() => true), 'Thanks! Staff will confirm your payment in a moment.');
-    if (ok) setPaid({ earned: bill.earned, name: guest?.name ?? 'Guest' });
+    const ok = await run(() => send({ type: 'paid', tip: bill.tip }).then(() => true), 'Thanks! Staff will confirm your payment in a moment.');
+    if (ok) setPaid(true);
   };
   const payCash = () => run(() => send({ type: 'call', message: `Wants to pay ${inr(bill.payable)} by cash/card` }), 'A waiter is coming to collect payment 🛎️');
 
   const sendRating = (stars: number) => {
     setRating(stars);
     if (stars >= 4) {
-      run(() => send({ type: 'feedback', rating: stars, comment: '', guestName: paid?.name ?? 'Guest' }));
+      run(() => send({ type: 'feedback', rating: stars, comment: '' }));
       setRated(true);
     }
   };
@@ -112,7 +95,6 @@ export default function TablePage() {
           <div className="w-20 h-20 bg-green-500 text-white rounded-full grid place-items-center text-4xl mx-auto">✓</div>
           <h1 className="font-black text-2xl mt-3">Payment received!</h1>
           <p className="text-slate-500 text-sm">Dhanyavaad for dining at {r.name} 🙏</p>
-          {paid && paid.earned > 0 && <p className="font-black mt-3">⭐ +{paid.earned} points added to your account</p>}
           <p className="label mt-5">Rate your visit</p>
           <div className="flex justify-center gap-1 mt-1">
             {[1, 2, 3, 4, 5].map((i) => <button key={i} aria-label={`${i} stars`} onClick={() => !rated && sendRating(i)} className={`text-4xl ${rating >= i ? 'text-amber-400' : 'text-slate-200'}`}>★</button>)}
@@ -122,13 +104,13 @@ export default function TablePage() {
             <div className="mt-3 text-left">
               <textarea className="input rounded-2xl" rows={3} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Tell the owner privately — what can we improve?" />
               <button className="btn-dark w-full mt-2" onClick={() => run(async () => {
-                await send({ type: 'feedback', rating, comment, guestName: paid?.name ?? 'Guest' });
+                await send({ type: 'feedback', rating, comment });
                 setRated(true);
               }, 'Sent privately to the owner 🙏')}>Send to owner</button>
             </div>
           )}
           {rated && <p className="text-green-600 font-bold text-sm mt-3">✓ Thank you for the feedback!</p>}
-          <button className="btn-primary w-full mt-5" onClick={() => { setPaid(null); setRating(0); setRated(false); setComment(''); }}>Back to menu</button>
+          <button className="btn-primary w-full mt-5" onClick={() => { setPaid(false); setRating(0); setRated(false); setComment(''); }}>Back to menu</button>
         </div>
       </div>
     );
@@ -141,15 +123,8 @@ export default function TablePage() {
           <div className="absolute -right-6 -top-6 w-32 h-32 bg-brand rounded-full opacity-90" />
           <p className="text-orange-300 text-xs font-black tracking-widest relative">TABLE {n} • {r.name.toUpperCase()}</p>
           <h1 className="font-display text-3xl font-black mt-2 leading-tight relative">
-            {guest ? <>Welcome{guest.visits ? ' back' : ''},<br />{guest.name} 🙏</> : <>Namaste 🙏<br />Order from your seat</>}
+            <>Namaste 🙏<br />Order from your seat</>
           </h1>
-          {guest && (
-            <div className="flex flex-wrap gap-2 mt-3 relative">
-              {r.loyalty.enabled && <span className="bg-white text-slate-900 px-3 py-1.5 rounded-full text-xs font-black">⭐ {guest.points} points</span>}
-              <span className="bg-brand px-3 py-1.5 rounded-full text-xs font-black">{guest.visits} visits</span>
-              {guest.favourite && <span className="bg-white/15 px-3 py-1.5 rounded-full text-xs font-bold">Fav: {guest.favourite}</span>}
-            </div>
-          )}
           <p className="text-slate-300 text-sm mt-3 relative">{r.tagline || 'Baitho, khao, UPI se pay karo — counter pe jaane ki zaroorat nahi.'}</p>
           <div className="flex gap-2 mt-3 relative">
             <span className="chip" style={{ background: STATUS[t.status].bg, color: '#0F172A' }}>{STATUS[t.status].label}</span>
@@ -157,26 +132,12 @@ export default function TablePage() {
           </div>
         </div>
 
-        {!guest && joining && <div className="card p-4 mt-3 text-sm font-bold">⏳ Linking your loyalty account…</div>}
-        {!guest && !joining && !skipJoin && r.loyalty.enabled && (
-          <div className="card p-4 mt-3">
-            <p className="font-black">Earn points on this bill ⭐</p>
-            <p className="text-xs text-slate-500">₹1 = {r.loyalty.pointsPerRupee} pts • {r.loyalty.redeemPoints} pts = {inr(r.loyalty.redeemValue)} off next time. No app, no password.</p>
-            <div className="flex flex-wrap gap-2 mt-3">
-              <input className="input flex-1 min-w-[120px]" placeholder="Your name" value={join.name} onChange={(e) => setJoin({ ...join, name: e.target.value })} />
-              <input className="input flex-1 min-w-[140px]" placeholder="Mobile number" inputMode="numeric" value={join.phone} onChange={(e) => setJoin({ ...join, phone: e.target.value })} />
-              <button className="btn-primary" onClick={identify}>Join</button>
-            </div>
-            <button className="text-xs font-bold text-slate-500 mt-2" onClick={() => setSkipJoin(true)}>Skip for now</button>
-          </div>
-        )}
-
         {billMode ? (
           <div className="bg-white rounded-[28px] border-2 border-brand p-5 mt-4 shadow-xl">
             <div className="flex justify-between gap-2">
               <div>
                 <p className="text-xs font-black text-brand tracking-widest">YOUR BILL</p>
-                <h3 className="font-black text-2xl">Table {n}{guest ? ` • ${guest.name}` : ''}</h3>
+                <h3 className="font-black text-2xl">Table {n}</h3>
               </div>
               <span className="chip bg-green-100 text-green-700 h-fit">● LIVE</span>
             </div>
@@ -186,14 +147,9 @@ export default function TablePage() {
             <div className="text-sm space-y-1 mt-3 bg-orange-50 rounded-2xl p-3">
               <div className="flex justify-between"><span>Subtotal</span><span>{inr(bill.sub)}</span></div>
               <div className="flex justify-between"><span>GST {r.gstPercent}%</span><span>{inr(bill.gst)}</span></div>
-              {bill.discount > 0 && <div className="flex justify-between text-green-700 font-bold"><span>Points ({bill.pointsRedeemed})</span><span>-{inr(bill.discount)}</span></div>}
               {bill.tip > 0 && <div className="flex justify-between"><span>Tip {tipPct}%</span><span>{inr(bill.tip)}</span></div>}
               <div className="flex justify-between font-black text-lg pt-1 border-t"><span>Total</span><span>{inr(bill.payable)}</span></div>
-              {bill.earned > 0 && <p className="text-xs text-slate-600">You'll earn ⭐ {bill.earned} points on this bill</p>}
             </div>
-            {preBill.maxPts > 0 && (
-              <label className="flex items-center gap-2 text-sm font-bold mt-3"><input type="checkbox" checked={usePoints} onChange={(e) => setUsePoints(e.target.checked)} /> Use {preBill.maxPts} points for {inr(computeBill(tbl, r, g, preBill.maxPts, 0).discount)} off</label>
-            )}
             {t.status !== 'payment_pending' && (
               <>
                 <p className="text-xs font-black mt-4 mb-2">TIP THE TEAM ❤️</p>
@@ -238,12 +194,6 @@ export default function TablePage() {
                 <p className="text-sm text-slate-600 mt-1">{t.lines.map((l) => `${l.qty}× ${l.name}`).join(', ')}</p>
                 <button className="btn-dark w-full mt-3" onClick={askBill}>Get bill</button>
               </div>
-            )}
-            {guest && guest.usual.length > 0 && (
-              <button onClick={repeatUsual} className="w-full card p-4 mt-3 text-left flex justify-between items-center hover:border-brand">
-                <span><b>↻ Repeat my usual</b><br /><span className="text-sm text-slate-500">{guest.usual.map((l) => `${l.qty}× ${l.name}`).join(', ')}</span></span>
-                <span className="text-brand font-black">Add</span>
-              </button>
             )}
             <div className="flex items-center gap-2 mt-5">
               <h2 className="font-black text-xl flex-1">Menu</h2>

@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { tableUrl } from '../../components/TableModal';
 import { Field, PageTitle, useAction } from '../../components/ui';
 import { slugify } from '../../lib/format';
 import { useSession } from '../../lib/session';
@@ -66,7 +65,7 @@ export default function Settings() {
           <Field label="GSTIN"><input className="input" value={r.gstin} onChange={(e) => set('gstin', e.target.value.toUpperCase())} /></Field>
           <div className="sm:col-span-2">
             <Field label="Guest link name"><input className="input" value={r.slug} onChange={(e) => set('slug', e.target.value)} /></Field>
-            <p className="text-xs text-slate-500 mt-1">Table links look like {tableUrl(slugify(r.slug) || 'your-name', 1)}. Changing this breaks QR codes already printed.</p>
+            <p className="text-xs text-slate-500 mt-1">Each table QR contains a unique private token. Print codes from Tables → Print QR codes. Changing this restaurant link invalidates every printed QR, so reprint all table codes after changing it.</p>
           </div>
         </div>
         <h2 className="font-black text-lg pt-3">Billing & payments</h2>

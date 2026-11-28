@@ -57,3 +57,13 @@ export const mergeLines = (lines: OrderLine[], add: OrderLine[]) => {
   }
   return out.filter((l) => l.qty > 0);
 };
+
+
+/** Generates a cryptographically random 128-bit token for one printed table QR. */
+export const secureToken = () => {
+  if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
+    throw new Error('Secure QR generation is unavailable. Open AirQR over HTTPS and try again.');
+  }
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+};
