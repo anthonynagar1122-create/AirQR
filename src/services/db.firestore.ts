@@ -308,4 +308,5 @@ export class FirestoreBackend implements Backend {
     return onSnapshot(q, (snap) => {
       snap.docChanges().forEach((c) => { if (c.type === 'added') process(c.doc.id); });
     }, (e) => onError(`Guest orders unavailable: ${friendlyError(e).message}`));
-  
+  }
+}
